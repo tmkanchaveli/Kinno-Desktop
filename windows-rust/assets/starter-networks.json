@@ -1,0 +1,152 @@
+{
+  "Netflix": [
+    ["tt4574334", "Stranger Things", 2016],
+    ["tt13443470", "Wednesday", 2022],
+    ["tt10919420", "Squid Game", 2021],
+    ["tt4786824", "The Crown", 2016],
+    ["tt5071412", "Ozark", 2017],
+    ["tt5753856", "Dark", 2017],
+    ["tt10048342", "The Queen's Gambit", 2020],
+    ["tt5180504", "The Witcher", 2019]
+  ],
+  "Disney+": [
+    ["tt8111088", "The Mandalorian", 2019],
+    ["tt9140554", "Loki", 2021],
+    ["tt9253284", "Andor", 2022],
+    ["tt9140560", "WandaVision", 2021],
+    ["tt10234724", "Moon Knight", 2022],
+    ["tt13622776", "Ahsoka", 2023],
+    ["tt10160804", "Hawkeye", 2021],
+    ["tt12324366", "Percy Jackson and the Olympians", 2023]
+  ],
+  "Prime Video": [
+    ["tt12637874", "Fallout", 2024],
+    ["tt1190634", "The Boys", 2019],
+    ["tt9288030", "Reacher", 2022],
+    ["tt6741278", "Invincible", 2021],
+    ["tt14044212", "Mr. & Mrs. Smith", 2024],
+    ["tt5057054", "Tom Clancy's Jack Ryan", 2018],
+    ["tt5788792", "The Marvelous Mrs. Maisel", 2017],
+    ["tt3502248", "Bosch", 2014]
+  ],
+  "Hulu": [
+    ["tt11691774", "Only Murders in the Building", 2021],
+    ["tt5834204", "The Handmaid's Tale", 2017],
+    ["tt2235759", "The Great", 2020],
+    ["tt2879552", "11.22.63", 2016],
+    ["tt8682948", "The Act", 2019],
+    ["tt6548228", "Castle Rock", 2018],
+    ["tt8089592", "Little Fires Everywhere", 2020],
+    ["tt10166622", "The Dropout", 2022]
+  ],
+  "Peacock": [
+    ["tt14269590", "Poker Face", 2023],
+    ["tt24053860", "The Day of the Jackal", 2024],
+    ["tt14824792", "Ted", 2024],
+    ["tt12878838", "Bel-Air", 2022],
+    ["tt9179552", "Dr. Death", 2021],
+    ["tt14759574", "Mrs. Davis", 2023],
+    ["tt11897688", "The Resort", 2022],
+    ["tt19500224", "Based on a True Story", 2023]
+  ],
+  "Paramount+": [
+    ["tt16358384", "Tulsa King", 2022],
+    ["tt14186672", "Landman", 2024],
+    ["tt9055008", "Evil", 2019],
+    ["tt13991232", "1883", 2021],
+    ["tt18335752", "1923", 2022],
+    ["tt11712058", "Mayor of Kingstown", 2021],
+    ["tt13111078", "Lioness", 2023],
+    ["tt2934286", "Halo", 2022]
+  ],
+  "HBO": [
+    ["tt0944947", "Game of Thrones", 2011],
+    ["tt13406094", "The White Lotus", 2021],
+    ["tt7660850", "Succession", 2018],
+    ["tt2356777", "True Detective", 2014],
+    ["tt0141842", "The Sopranos", 1999],
+    ["tt0306414", "The Wire", 2002],
+    ["tt7366338", "Chernobyl", 2019],
+    ["tt11198330", "House of the Dragon", 2022]
+  ],
+  "Apple TV": [
+    ["tt11280740", "Severance", 2022],
+    ["tt10986410", "Ted Lasso", 2020],
+    ["tt14688458", "Silo", 2023],
+    ["tt0804484", "Foundation", 2021],
+    ["tt5875444", "Slow Horses", 2022],
+    ["tt7772588", "For All Mankind", 2019],
+    ["tt7203552", "The Morning Show", 2019],
+    ["tt15677150", "Shrinking", 2023]
+  ],
+  "Showtime": [
+    ["tt0773262", "Dexter", 2006],
+    ["tt11041332", "Yellowjackets", 2021],
+    ["tt1796960", "Homeland", 2011],
+    ["tt1586680", "Shameless", 2011],
+    ["tt4270492", "Billions", 2016],
+    ["tt2249007", "Ray Donovan", 2013],
+    ["tt0904208", "Californication", 2007],
+    ["tt0439100", "Weeds", 2005]
+  ],
+  "AMC": [
+    ["tt0903747", "Breaking Bad", 2008],
+    ["tt3032476", "Better Call Saul", 2015],
+    ["tt1520211", "The Walking Dead", 2010],
+    ["tt0804503", "Mad Men", 2007],
+    ["tt2543312", "Halt and Catch Fire", 2014],
+    ["tt5016504", "Preacher", 2016],
+    ["tt2708480", "The Terror", 2018],
+    ["tt3743822", "Fear the Walking Dead", 2015]
+  ],
+  "FX": [
+    ["tt2802850", "Fargo", 2014],
+    ["tt2149175", "The Americans", 2013],
+    ["tt1124373", "Sons of Anarchy", 2008],
+    ["tt1489428", "Justified", 2010],
+    ["tt4288182", "Atlanta", 2016],
+    ["tt1844624", "American Horror Story", 2011],
+    ["tt0286486", "The Shield", 2002],
+    ["tt0472954", "It's Always Sunny in Philadelphia", 2005]
+  ],
+  "BBC One": [
+    ["tt1475582", "Sherlock", 2010],
+    ["tt0436992", "Doctor Who", 2005],
+    ["tt1474684", "Luther", 2010],
+    ["tt7493974", "Bodyguard", 2018],
+    ["tt3428912", "Happy Valley", 2014],
+    ["tt1199099", "Merlin", 2008],
+    ["tt1399664", "The Night Manager", 2016],
+    ["tt5607976", "His Dark Materials", 2019]
+  ],
+  "Crunchyroll": [
+    ["tt12057106", "Tower of God", 2020],
+    ["tt12227418", "The God of High School", 2020],
+    ["tt12885610", "Noblesse", 2020],
+    ["tt12343534", "Jujutsu Kaisen", 2020],
+    ["tt9359796", "Blade Runner: Black Lotus", 2021],
+    ["tt12779780", "Fena: Pirate Princess", 2021],
+    ["tt21209876", "Solo Leveling", 2024],
+    ["tt9529546", "The Rising of the Shield Hero", 2019]
+  ],
+  "Cartoon Network": [
+    ["tt1305826", "Adventure Time", 2010],
+    ["tt1710308", "Regular Show", 2010],
+    ["tt1942683", "The Amazing World of Gumball", 2011],
+    ["tt3061046", "Steven Universe", 2013],
+    ["tt3718778", "Over the Garden Wall", 2014],
+    ["tt0175058", "The Powerpuff Girls", 1998],
+    ["tt0278238", "Samurai Jack", 2001],
+    ["tt4839610", "We Bare Bears", 2014]
+  ],
+  "Nickelodeon": [
+    ["tt0417299", "Avatar: The Last Airbender", 2005],
+    ["tt1695360", "The Legend of Korra", 2012],
+    ["tt0206512", "SpongeBob SquarePants", 1999],
+    ["tt1604099", "Victorious", 2010],
+    ["tt0415463", "Zoey 101", 2005],
+    ["tt0363328", "Drake & Josh", 2004],
+    ["tt3596178", "Bella and the Bulldogs", 2015],
+    ["tt0972534", "iCarly", 2007]
+  ]
+}

@@ -1,0 +1,6 @@
+# Preserve the exact bytes of the Windows resources, catalogs and license files.
+* -text
+*.bin binary
+*.jpg binary
+*.png binary
+*.ttf binary

@@ -1,0 +1,22 @@
+Kinno for Windows • private x64 preview
+
+Extract the entire ZIP into a new, writable folder on this PC, away from the installed app,
+other previews, and user configuration folders. Keep every DLL beside kinno.exe.
+Run kinno.exe. No installation, association change or administrator access is required.
+
+Use synthetic content and disposable profiles only. Do not enter personal logins, connect
+real services, or import original files. The default data location is Kinno Preview Data
+beside the executable. Protected state belongs to the same Windows user. Media files can
+contain unencrypted content. Do not share this folder after first run.
+
+To stop using this preview, close it and use your existing Kinno shortcut. The preview
+does not copy newer progress back. Keep its data and download folders intact for repair.
+Never replace an installed program, downgrade a live database, or overwrite a previous
+preview with this build. If playback cannot start, extract a new, verified package into
+another folder. With the app closed, preserve a complete, verified backup of the old
+Kinno Preview Data and any external download folders. To test recovery on this same
+Windows account, copy the intact data backup beside the fresh executable before first
+launch. Stop if a destination data folder already exists. Keep the original and backup.
+
+This is unsigned evaluation software. Redistribution and replacement approval are pending.
+See NOTICE.md and licenses/pending.json.

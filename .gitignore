@@ -1,0 +1,20 @@
+# Local build inputs and outputs
+/composeApp/build/
+**/target/
+**/__pycache__/
+*.pyc
+*.pdb
+*.dll
+*.exe
+*.msi
+*.zip
+*.log
+.env
+.env.*
+local.properties
+
+# Local viewer state
+Kinno Preview Data/
+kinno.viewers
+*.sealed
+*.instance
