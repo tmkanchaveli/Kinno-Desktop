@@ -33,6 +33,23 @@ pub fn update(d:&mut Data,key:&str,include:Option<bool>)->Result<()>{
     Ok(())
 }
 pub fn eligible(t:&Title)->bool{matches!(t.kind.as_str(),"series"|"show"|"tvshow"|"tv")}
+/// Provider refreshes can append episodes out of order. Follow the season and
+/// episode numbers for regular shows and retain listing order for unnumbered media.
+fn adjacent(t:&Title,current:usize,forward:bool)->Option<usize>{
+    let playing=t.episodes.get(current)?;
+    let numbered=matches!(t.kind.as_str(),"series"|"show"|"tvshow")&&playing.season>0&&playing.number>0;
+    let position=|i:usize,e:&Episode|if numbered{(e.season,e.number)}else{(0,i as u32)};
+    let here=position(current,playing);
+    let choices=t.episodes.iter().enumerate().filter(|(_,e)|{
+        !e.unavailable&&!e.id.trim().is_empty()&&e.id!=playing.id&&(!numbered||e.season>0&&e.number>0)
+    }).map(|(i,e)|(position(i,e),i));
+    if forward{
+        choices.filter(|(at,_)|*at>here).min_by_key(|(at,_)|*at)
+    }else{
+        choices.filter(|(at,_)|*at<here).max_by_key(|(at,_)|*at)
+    }.map(|(_,i)|i)
+}
+pub fn previous(t:&Title,current:usize)->Option<usize>{adjacent(t,current,false)}
 pub fn mode(d:&Data,t:&Title)->Option<bool>{
     if !eligible(t)||!Key::Shuffle.on(d){return None}
     d.active().shuffle.get(&t.id).filter(|s|s.enabled).map(|s|s.include)
@@ -97,13 +114,7 @@ impl Deck{
             self.clear_pick();
             return self.select(d.active(),t,include,Some(current))
         }
-        let playing=t.episodes.get(current)?;
-        if t.kind=="series"&&playing.season>0&&playing.number>0{
-            return t.episodes.iter().enumerate().filter(|(_,e)|e.number>0&&e.season>0&&!e.unavailable
-                &&!e.id.trim().is_empty()&&e.id!=playing.id&&(e.season,e.number)>(playing.season,playing.number))
-                .min_by_key(|(_,e)|(e.season,e.number)).map(|(i,_)|i)
-        }
-        t.episodes.iter().enumerate().skip(current+1).find_map(|(i,e)|(!e.unavailable&&!e.id.trim().is_empty()).then_some(i))
+        adjacent(t,current,true)
     }
 }
 
@@ -117,6 +128,21 @@ mod tests{
         ].into_iter().map(|(season,number,id)|Episode{
             id:id.into(),season,number,unavailable:id=="future",..Default::default()
         }).collect(),..Default::default()}
+    }
+    #[test]fn episode_steps_follow_numbers_across_seasons_and_stop_at_the_ends(){
+        let mut t=series();
+        t.episodes.swap(3,5); // S2 E1 is listed before S1 E2.
+        t.episodes[4].unavailable=true;
+        let d=Data::default();
+        let mut deck=Deck::default();
+        assert_eq!(previous(&t,1),None); // Neither the special nor the duplicate.
+        assert_eq!(deck.next(&d,&t,1),Some(5));
+        assert_eq!(deck.next(&d,&t,5),Some(3));
+        assert_eq!(previous(&t,3),Some(5));
+        assert_eq!(deck.next(&d,&t,3),None); // Missing ID, then unreleased.
+        assert_eq!(previous(&t,99),None);
+        t.episodes[5].id=t.episodes[3].id.clone();
+        assert_eq!(previous(&t,3),Some(2)); // Never switch to the current ID.
     }
     #[test]fn scoped_import_preserves_unknown_fields_and_per_show_choice(){
         let mut legacy=crate::storage::Legacy::new();

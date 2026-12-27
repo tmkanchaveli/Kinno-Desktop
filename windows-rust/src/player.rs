@@ -48,7 +48,7 @@ pub struct Player{
     open_retry:agent::Retry,
     viewer:std::sync::Weak<()>,
     successor:Option<crate::connections::successor::Query>,checked_next:bool,
-    deck:Option<kinno_windows::shuffle::Deck>,next_ep:Option<usize>,shuffled:bool,
+    deck:Option<kinno_windows::shuffle::Deck>,prev_ep:Option<usize>,next_ep:Option<usize>,shuffled:bool,
     channel_step:Option<isize>,
     pub(super) peer:Option<kinno_windows::peer::Stream>,
     title:Title,ep:usize,slot:u8,sources:Vec<Source>,order:Vec<usize>,index:usize,attempt:usize,
@@ -72,7 +72,7 @@ impl Player{
         let tracks=kinno_windows::tracks::Book::open(d.active(),t,ep,Pref::RememberDelay.on(d));
         let intent=Intent{paused:false,muted,start:pos,speed:1.,volume:Pref::Volume.number(d)as f64,audio_delay:0.,delay:tracks.delay,sub:tracks.disabled().then(||"none".into()),audio:None,external:vec![],sub_track:None,audio_track:None,size:Pref::Size.number(d)as u16,height:Pref::Offset.number(d)};
         let time=Instant::now();
-        Ok(Self{opening:None,track_save:None,hold:Default::default(),peer:None,face:Default::default(),chapters:chapters::Timeline::new(d,pos),upcoming:None,waiting:false,successor:None,checked_next:false,deck:None,next_ep:None,shuffled:false,transport:Default::default(),negotiating:None,reporting:None,recorder:tracking::Recorder::new(d.active(),t),channel_step:None,guide:Default::default(),badges:Default::default(),party:Default::default(),online:Default::default(),pool,title:t.clone(),ep:i,slot:d.active_slot,sources,order,index,attempt:0,
+        Ok(Self{opening:None,track_save:None,hold:Default::default(),peer:None,face:Default::default(),chapters:chapters::Timeline::new(d,pos),upcoming:None,waiting:false,successor:None,checked_next:false,deck:None,prev_ep:None,next_ep:None,shuffled:false,transport:Default::default(),negotiating:None,reporting:None,recorder:tracking::Recorder::new(d.active(),t),channel_step:None,guide:Default::default(),badges:Default::default(),party:Default::default(),online:Default::default(),pool,title:t.clone(),ep:i,slot:d.active_slot,sources,order,index,attempt:0,
             trailer_id:None,trailer_audio:None,trailer_refresh:None,unattended:0,watch_prompt:None,open_retry:Default::default(),viewer:Arc::downgrade(&d.active().viewer_lifetime),session:None,snap:Arc::new(Snapshot{position:pos,..Default::default()}),intent,tracks,
             started:time,last_motion:time,last_input:time,last_write:time,engine_checks:0,opened:false,recovery:selection::Recovery::default(),reopens:0,ended:false,error:None,save_error:None,warning:None,
             menu:None,seek:Seek::default(),hidden:false,fullscreen:false,pip:None,last_pos:u8::MAX,defer_seek:None,loaded_once:false,last_identity:String::new(),last_duration:None,source_seekable:false,request_episode:None,next_dismissed:false,last_sub:None,opacity:100,show_all_tracks:false,embedded_tab:false})
@@ -85,6 +85,7 @@ impl Player{
     }
     pub fn plan_next(&mut self,d:&Data,mut deck:kinno_windows::shuffle::Deck){
         self.shuffled=kinno_windows::shuffle::mode(d,&self.title).is_some();
+        self.prev_ep=kinno_windows::shuffle::previous(&self.title,self.ep);
         self.next_ep=deck.next(d,&self.title,self.ep);
         self.deck=Some(deck)
     }

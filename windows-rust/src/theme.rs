@@ -152,7 +152,7 @@ pub fn outline(p:&Painter,r:Rect,rad:u8){
     }
 }
 #[derive(Clone,Copy,PartialEq,Debug)]
-pub enum Icon{Play,Pause,Back,Previous,Next,Search,Home,Library,Settings,Profile,Audio,Cc,Full,Small,Check,Close,Plus,Minus,Up,Down,Retry,More,Party,Download,Volume,Muted,Grid,Clock,Star,Folder,Info,Live,Lock,Bolt,Compass,Smile,Film,Strip,Print,Paper,Wand,Flame,Rocket,Eye,Ghost,Orbit,Pulse,Sliders,Users,Rewind,Forward,Pip,Shuffle,Sidebar,Bookmark,Sports,Playback,Sources,Addon,Servers,Monitor,Metadata,Choice}
+pub enum Icon{Play,Pause,SkipPrevious,SkipNext,Back,Previous,Next,Search,Home,Library,Settings,Profile,Audio,Cc,Full,Small,Check,Close,Plus,Minus,Up,Down,Retry,More,Party,Download,Volume,Muted,Grid,Clock,Star,Folder,Info,Live,Lock,Bolt,Compass,Smile,Film,Strip,Print,Paper,Wand,Flame,Rocket,Eye,Ghost,Orbit,Pulse,Sliders,Users,Rewind,Forward,Pip,Shuffle,Sidebar,Bookmark,Sports,Playback,Sources,Addon,Servers,Monitor,Metadata,Choice}
 pub fn icon(p:&Painter,c:Pos2,s:f32,col:Color32,i:Icon){
     let pt=|x:f32,y:f32|c+vec2(x-12.,y-12.)*(s/24.);
     let st=Stroke::new(if crate::focus::contrast(){(s/10.).max(1.7)}else{(s/14.).clamp(1.1,2.3)},col);
@@ -169,6 +169,12 @@ pub fn icon(p:&Painter,c:Pos2,s:f32,col:Color32,i:Icon){
             for y in [6.,18.]{path(&[(18.5,y-3.5),(22.,y),(18.5,y+3.5)])}
         }
         Icon::Pause=>{for x in [6.,14.]{p.rect_filled(Rect::from_min_max(pt(x,4.),pt(x+4.,20.)),1,col);}}
+        Icon::SkipPrevious|Icon::SkipNext=>{
+            let x=|u:f32|if i==Icon::SkipPrevious{24.-u}else{u};
+            p.add(Shape::convex_polygon(vec![pt(x(4.),5.),pt(x(5.3),4.5),pt(x(16.),11.4),
+                pt(x(16.),12.6),pt(x(5.3),19.5),pt(x(4.),19.)],col,Stroke::NONE));
+            p.rect_filled(Rect::from_two_pos(pt(x(17.5),4.5),pt(x(20.),19.5)),1,col);
+        }
         Icon::Back|Icon::Previous=>path(&[(15.,4.5),(7.5,12.),(15.,19.5)]),
         Icon::Next=>path(&[(9.,5.),(16.,12.),(9.,19.)]),
         Icon::Up=>path(&[(5.,15.),(12.,8.),(19.,15.)]),

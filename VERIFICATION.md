@@ -2,7 +2,7 @@
 
 ## Source checkout
 
-The Windows x64 MSVC checkout built in release mode with Rust 1.95, the locked Cargo dependencies and no generated sign-in configuration. The 1.3.0 source build passed 448 library tests and 84 application tests. Four opt-in tests were excluded. The development machine had a populated Cargo cache.
+The Windows x64 MSVC checkout built in release mode with Rust 1.95, the locked Cargo dependencies and no generated sign-in configuration. The 1.3.1 source build passed 449 library tests and 84 application tests. Four opt-in tests were excluded. The development machine had a populated Cargo cache.
 
 ```powershell
 Set-Location windows-rust
@@ -10,9 +10,22 @@ cargo test --locked --lib --bin kinno
 cargo build --locked --release --bin kinno
 ```
 
+## Windows 1.3.1
+
+The Windows x64 executable in Setup has SHA-256 `063beb0b86583b75d3a8d07739e3995ed2b0e4ad4a24015d4aba921d16851668`. It matches the optimized build used for the following playback checks.
+
+- With autoplay off, real video from a local test server played episodes 1 → 2 → 1 → 2 → 3 → 2. Mouse and keyboard controls worked. A 60-second bookmark resumed at 60.042 seconds. The other test viewer's progress stayed separate.
+- Player checks covered the first and last episode, keyboard focus, accessible names, narrow and wide layouts, full screen, picture-in-picture and auto-hide. Opening the captions and party menus preserved navigation. No live watch party was involved.
+- When the provider returned a partial episode list, the player enabled Next after new metadata arrived. It requested episode 11 once and kept episode 10 unfinished. End-of-episode keyboard selection and a series finale without a successor also passed.
+- Setup passed 30 Windows Installer condition checks. The extracted application matched all 165 files in the release inventory. Both external download URLs returned the expected bytes and SHA-256 digests.
+- In an isolated Windows session, the MSI upgraded 1.3.0 to 1.3.1, then passed uninstall and recovery to 1.3.0. Checks covered 165 files, both shortcuts and a single product registration. Two test profiles retained their settings, saved titles and viewing progress. This exercise ran the MSI inside Setup. The unsigned Setup launcher was inspected separately.
+- The 1.3.0 update checker recognized a simulated 1.3.1 release, rejected a corrupted download and verified the matching test file. The test file was inert.
+
+These checks focus on episode navigation and packaging. The full settings and live account results below belong to 1.3.0.
+
 ## Windows 1.3.0
 
-The installed Windows x64 executable has SHA-256 `bacd6f60f1037bca5c967ad94d8b2a386c998708e79c48f625e27a87f90916f5`. The standalone test package and Setup image contain the same executable. The full development suite passed 725 tests with 11 opt-in cases skipped. The source-only checks above overlap this suite.
+The installed Windows x64 executable has SHA-256 `bacd6f60f1037bca5c967ad94d8b2a386c998708e79c48f625e27a87f90916f5`. The standalone test package and Setup image contain the same executable. The full development suite passed 725 tests with 11 opt-in cases skipped. The separate 1.3.0 source checkout passed 448 library tests and 84 application tests, with four opt-in tests skipped.
 
 ### Installation and settings
 

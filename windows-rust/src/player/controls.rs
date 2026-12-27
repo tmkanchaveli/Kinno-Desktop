@@ -343,6 +343,21 @@ impl Player{
             p.rect_filled(tag,8,PANEL);line(p,tag.shrink2(vec2(12.,0.)),&text,medium(14.),FG);
         }
     }
+    fn episode_button(&self,ui:&Ui,area:Rect,previous:bool)->Option<usize>{
+        let (id,name,symbol,target)=if previous{
+            ("player-previous","Previous episode",Icon::SkipPrevious,self.prev_ep)
+        }else{
+            ("player-next","Next episode",Icon::SkipNext,self.next_ep)
+        };
+        let Some(i)=target else{
+            // Keep Play in place at both ends. Unavailable actions are not tab stops.
+            icon(ui.painter(),area.center(),19.,Color32::from_white_alpha(88),symbol);
+            return None
+        };
+        let name=kinno_windows::translation::label(name);
+        let label=format!("{name} · {}",self.title.episodes[i].label());
+        click(ui,id,area,&label,symbol,false,Tone::Quiet).then_some(i)
+    }
     fn toolbar(&mut self,ui:&Ui,b:Bounds,store:&mut Store)->Exit{
         let p=ui.painter();let w=b.w;let h=b.h;let pip=self.pip.is_some();
         if !pip{
@@ -388,33 +403,41 @@ impl Player{
         fade(p,rect(0.,h-98.-shade,w,shade),CLEAR,rail,true);
         fade(p,rect(0.,h-98.,w,98.),rail,Color32::from_black_alpha(edge),true);
         self.timeline(ui,b,h-90.);
-        let r=rect(13.,h-65.,52.,52.);let paused=self.intent.paused;
+        let episodes=matches!(self.title.kind.as_str(),"series"|"show"|"tvshow")&&!self.party.active();
+        let offset=if episodes{88.}else{0.};
+        let wide=w>=834.+offset;
+        let bw=if wide{110.}else if w<360.||episodes&&w<520.{44.}else{49.};
+        let n=if self.title.kind=="tv"||self.is_trailer(){3.}else{5.};
+        let left=w-13.-n*bw;
+        if episodes&&let Some(i)=self.episode_button(ui,rect(13.,h-61.,44.,44.),true){
+            return self.advance(ui.ctx(),store,i,true)
+        }
+        let r=rect(13.+offset*0.5,h-65.,52.,52.);let paused=self.intent.paused;
         let play=hit(ui,"pause",r,if paused{"Play"}else{"Pause"},None);
         button_face(p,r.shrink(5.),&play,Tone::Primary,21);
         icon(p,r.center(),21.,INK,if paused{Icon::Play}else{Icon::Pause});
         if play.has_focus(){outline(p,r.shrink(3.),23)}
         if play.clicked(){self.pause()}
-        let c=w>=466.||pip;
+        if episodes&&let Some(i)=self.episode_button(ui,rect(r.right(),h-61.,44.,44.),false){
+            return self.advance(ui.ctx(),store,i,true)
+        }
         if self.title.kind=="tv"&&!self.party.active(){
             for (i,(id,label,dir,ico)) in [("channel-prev","Previous channel",-1,Icon::Back),("channel-next","Next channel",1,Icon::Next)].into_iter().enumerate(){
                 if click(ui,id,rect(70.+i as f32*48.,h-61.,47.,44.),label,ico,false,Tone::Quiet){self.channel_step=Some(dir)}
             }
-        }else if c{
+        }else if pip||w>=466.&&left>=168.+offset{
             for (i,(id,label,amount)) in [("minus-ten","Back 10 seconds",-10.),("plus-ten","Forward 10 seconds",10.)].into_iter().enumerate(){
-                if click(ui,id,rect(70.+i as f32*49.,h-61.,49.,44.),label,if i==0{Icon::Rewind}else{Icon::Forward},false,Tone::Quiet){self.step(amount,true)}
+                if click(ui,id,rect(70.+offset+i as f32*49.,h-61.,49.,44.),label,if i==0{Icon::Rewind}else{Icon::Forward},false,Tone::Quiet){self.step(amount,true)}
             }
         }
         if pip{
             if click(ui,"mute",rect(w-64.,h-61.,46.,44.),if self.intent.muted{"Unmute"}else{"Mute"},if self.intent.muted{Icon::Muted}else{Icon::Volume},false,Tone::Quiet){self.mute()}
             return Exit::Stay
         }
-        let wide=w>=834.;let bw=if wide{110.}else if w<360.{44.}else{49.};
-        let n=if self.title.kind=="tv"||self.is_trailer(){3.}else{5.};
-        let left=w-13.-n*bw;
-        if left>238.{
+        if left>238.+offset{
             let label=if self.intent.muted{"Unmute"}else{"Mute"};
-            if click(ui,"mute",rect(177.,h-61.,44.,44.),label,if self.intent.muted{Icon::Muted}else{Icon::Volume},false,Tone::Quiet){self.mute()}
-            if left>361.{self.level(ui,rect(223.,h-61.,(left-296.).min(121.),44.))}
+            if click(ui,"mute",rect(177.+offset,h-61.,44.,44.),label,if self.intent.muted{Icon::Muted}else{Icon::Volume},false,Tone::Quiet){self.mute()}
+            if left>361.+offset{self.level(ui,rect(223.+offset,h-61.,(left-296.-offset).min(121.),44.))}
         }
         for (n,(menu,sym)) in [(Menu::More,Icon::More),(Menu::Audio,Icon::Audio),(Menu::Captions,Icon::Cc),(Menu::Sources,Icon::Sources),(Menu::Party,Icon::Party)].into_iter().enumerate(){
             if (self.title.kind=="tv"||self.is_trailer())&&matches!(menu,Menu::Sources|Menu::Party){continue}
@@ -500,8 +523,8 @@ impl Player{
             self.checked_next=true;
             self.successor=crate::connections::successor::Query::start(ctx,&self.pool,store.data(),&self.title);
         }
-        // Keep persistence off the playback path. The final position was saved first.
-        if self.ended&&self.successor.is_some(){
+        // A partial history listing can gain a playable neighbour before the credits.
+        if self.successor.is_some()&&!self.party.active()&&self.owns_playback(store.data()){
             match crate::connections::successor::Query::poll(&mut self.successor,store){
                 Ok(true)=>{
                     let d=store.data();
@@ -510,7 +533,7 @@ impl Player{
                         self.title=title.clone();
                         let deck=self.take_deck().unwrap_or_default();
                         self.plan_next(d,deck);
-                        if self.next_ep.is_some(){focus::request("next-episode")}
+                        if self.ended&&self.next_ep.is_some(){focus::request("next-episode")}
                     }
                 }
                 Err(message)=>self.warning=Some(message),

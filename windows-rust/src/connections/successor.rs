@@ -2,6 +2,7 @@
 //! record or reorder indices held by the player, sources or navigation.
 use super::{Context, Data, Pool, Result, Store, Ticket, Title, api, tasks, tmdb};
 use kinno_windows::{model::Episode, prefs::Key};
+use kinno_windows::storage::Save;
 
 fn number(e: &Episode) -> (u32, u32) {
     (e.season, e.number)
@@ -55,6 +56,7 @@ pub(crate) struct Query {
     after: (u32, u32),
     slot: u8,
     pending: Option<Ticket<Vec<Episode>>>,
+    saving: Option<Save<bool>>,
 }
 impl Query {
     pub(crate) fn start(ctx: &Context, pool: &Pool, d: &Data, t: &Title) -> Option<Self> {
@@ -97,15 +99,23 @@ impl Query {
             after,
             slot: d.active_slot,
             pending: Some(pending),
+            saving: None,
         })
     }
 
     pub(crate) fn poll(job: &mut Option<Self>, store: &mut Store) -> Result<bool> {
         let Some(query) = job else { return Ok(false) };
+        if query.saving.is_some() {
+            let Some(result) = Save::take(&mut query.saving) else { return Ok(false) };
+            *job = None;
+            return result;
+        }
+        // Never wait on a progress checkpoint or write a profile on the video thread.
+        if store.saving() { return Ok(false); }
         let Some(reply) = Ticket::take(&mut query.pending) else {
             return Ok(false);
         };
-        let query = job.take().unwrap();
+        let mut query = job.take().unwrap();
         let d = store.data();
         let Ok(more) = reply else { return Ok(false) };
         if query.slot != d.active_slot || d.active().needs_pin() || more.is_empty() {
@@ -119,9 +129,11 @@ impl Query {
         else {
             return Ok(false);
         };
-        store.edit(|d| {
+        query.saving = Some(store.save_later(move |d| {
             d.active_mut().titles[i].episodes.extend(more);
             Ok(true)
-        })
+        }));
+        *job = Some(query);
+        Ok(false)
     }
 }
