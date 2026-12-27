@@ -67,7 +67,7 @@ fn control(ui:&mut Ui,id:&str,label:&str,sub:&str,on:bool)->bool{
 }
 fn status(s:&Scraper)->&'static str{
     if !s.manifest_enabled{"Disabled by the author"}
-    else if !s.compatible{"Unavailable on Windows"}
+    else if !s.compatible{if cfg!(windows) { "Unavailable on Windows" } else { "Unavailable on macOS" }}
     else if !s.installed(){"Review to install"}
     else if !s.enabled{"Off"}
     else if s.network{"Network access granted"}

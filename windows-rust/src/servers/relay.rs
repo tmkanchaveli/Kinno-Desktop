@@ -251,7 +251,7 @@ impl Reader {
                 .timeout_per_write(timeout)
                 .max_redirects(0)
                 .http_status_as_error(false)
-                .user_agent("Kinno/Windows")
+                .user_agent(crate::net::USER_AGENT)
                 .build(),
         );
         let state = Arc::new(Session {

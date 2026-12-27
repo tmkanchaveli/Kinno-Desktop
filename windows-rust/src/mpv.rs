@@ -2,6 +2,10 @@
 //! disconnects both, so old callbacks cannot affect a new title or another profile.
 pub mod chapters;
 pub mod dialogue;
+#[cfg(windows)]
+mod endpoint;
+#[cfg(target_os = "macos")]
+#[path = "mpv/coreaudio.rs"]
 mod endpoint;
 mod ffi;
 mod startup;
@@ -29,8 +33,25 @@ impl Engine {
     pub fn load(path: &Path) -> Result<Self, String> {
         Api::load(path).map(Self)
     }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn check_bundle() -> Result<(), String> {
+        // Use the actual Kinno option list and ABI. Do not load a media file.
+        let engine = Self::bundled()?;
+        let options = Options { paused: true, muted: true, network_vod: true, ..Default::default() };
+        let mut args = options.arguments()?;
+        let resources = crate::macos::libraries::directory()?.with_file_name("Resources");
+        args.push(("sub-fonts-dir", resources.to_str().ok_or("Invalid Mac resource folder.")?.into()));
+        let core = Core::init(engine.0, &args, None)?;
+        if core.get("mpv-version").is_none() { return Err("Missing player version.".into()) }
+        Ok(())
+    }
+
     pub fn bundled() -> Result<Self, String> {
+        #[cfg(target_os = "macos")]
+        return Self::load(&crate::macos::libraries::directory()?.join("libmpv.2.dylib"));
+        #[cfg(windows)]
         let exe = std::env::current_exe().map_err(|_| "Can't find Kinno.")?;
+        #[cfg(windows)]
         Self::load(&exe.with_file_name("libmpv-2.dll"))
     }
 }
@@ -137,11 +158,20 @@ pub struct Snapshot {
     pub text_subs: Arc<[i64]>,
     pub chapters: Arc<[chapters::Chapter]>,
 }
-#[derive(Debug)]
-enum Timing {
-    Original,
-    Drift(i32),
-    Aligned(Timeline),
+// The worker samples position less frequently than the UI paints. Publish
+// once per sample so every intervening paint only takes a shared reference.
+type SharedSnapshot = Arc<Mutex<Arc<Snapshot>>>;
+fn publish(out: &SharedSnapshot, snap: &Snapshot) {
+    let next = Arc::new(snap.clone());
+    let previous = {
+        let mut slot = out.lock().unwrap();
+        // A renderer failure is terminal, even if the worker is still polling.
+        if slot.error.is_some() {
+            return;
+        }
+        std::mem::replace(&mut *slot, next)
+    };
+    drop(previous);
 }
 #[derive(Debug)]
 enum Action {
@@ -149,7 +179,7 @@ enum Action {
     Set(&'static str, String),
     Seek(f64),
     Sub(String),
-    Text(String, String, String, Timing),
+    Text(String, String, String, Option<Timeline>),
     Close,
     Render,
 }
@@ -194,7 +224,7 @@ thread_local! {static SURFACE:RefCell<Option<(u64,Renderer)>>=const{RefCell::new
 pub struct Session {
     generation: u64,
     tx: mpsc::Sender<Action>,
-    state: Arc<Mutex<Snapshot>>,
+    state: SharedSnapshot,
     worker: Option<thread::JoinHandle<()>>,
     paints: Arc<AtomicU64>,
     updates: Arc<AtomicU64>,
@@ -348,12 +378,12 @@ impl Session {
             },
         )?;
         let signal = ctx.clone();
-        let state = Arc::new(Mutex::new(Snapshot {
+        let state = Arc::new(Mutex::new(Arc::new(Snapshot {
             position: opts.start,
             paused: opts.paused,
             muted: opts.muted,
             ..Snapshot::default()
-        }));
+        })));
         let mirror = state.clone();
         let worker_flags = flags.clone();
         let worker = thread::Builder::new()
@@ -372,7 +402,7 @@ impl Session {
             _local: Default::default(),
         })
     }
-    pub fn snapshot(&self) -> Snapshot {
+    pub fn snapshot(&self) -> Arc<Snapshot> {
         self.state.lock().unwrap().clone()
     }
     pub fn frame_count(&self) -> u64 {
@@ -395,23 +425,7 @@ impl Session {
         }
     }
     pub fn add_caption_text(&self, body: String, title: String, lang: String) {
-        let _ = self
-            .tx
-            .send(Action::Text(body, title, lang, Timing::Original));
-    }
-    pub fn add_caption_with_drift(
-        &self,
-        body: String,
-        title: String,
-        lang: String,
-        thousandths: i32,
-    ) {
-        if thousandths == 0 {
-            return self.add_caption_text(body, title, lang);
-        }
-        let _ = self
-            .tx
-            .send(Action::Text(body, title, lang, Timing::Drift(thousandths)));
+        let _ = self.tx.send(Action::Text(body, title, lang, None));
     }
     pub fn add_caption_aligned(
         &self,
@@ -422,7 +436,7 @@ impl Session {
     ) {
         let _ = self
             .tx
-            .send(Action::Text(body, title, lang, Timing::Aligned(timeline)));
+            .send(Action::Text(body, title, lang, Some(timeline)));
     }
     pub fn add_subtitle(&self, file: String) {
         let _ = self.tx.send(Action::Sub(file));
@@ -458,7 +472,7 @@ impl Session {
                                     }
                                 }
                             }
-                            Err(e) => state.lock().unwrap().error = Some(e),
+                            Err(e) => Arc::make_mut(&mut *state.lock().unwrap()).error = Some(e),
                         }
                     }
                 });
@@ -619,13 +633,22 @@ fn flag(core: &Core, s: &str) -> bool {
 // A PGS display set may only have a start timestamp. For these local
 // tracks seek far enough back to recover an active bitmap. Keep the normal
 // seek path for text tracks, Off, network media and network shares.
-fn pgs_preroll(source: &str, codec: Option<&str>) -> bool {
-    use std::path::{Component, Prefix};
-    let path = Path::new(source);
-    codec == Some("hdmv_pgs_subtitle")
-        && path.is_absolute()
-        && matches!(path.components().next(),
-        Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))
+fn pgs_preroll(source: &str) -> impl Fn(Option<&str>) -> bool + '_ {
+    // Check the volume once per stream, only if a bitmap track is selected.
+    let local = std::cell::LazyCell::new(move || {
+        let path = Path::new(source);
+        #[cfg(windows)]
+        {
+            use std::path::{Component, Prefix};
+            path.is_absolute() && matches!(path.components().next(),
+                Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::open_local(path, false).is_ok()
+        }
+    });
+    move |codec| codec == Some("hdmv_pgs_subtitle") && *local
 }
 fn current_cue(core: &Core) -> Option<Cue> {
     let stamp = |key: &str| {
@@ -644,20 +667,12 @@ fn attach_text(
     body: String,
     title: &str,
     lang: &str,
-    timing: Timing,
+    timing: Option<Timeline>,
 ) -> Result<(), String> {
     if body.trim().is_empty() {
         return Err("The subtitle is empty.".into());
     }
-    let map = match timing {
-        Timing::Original => None,
-        Timing::Drift(n) => Some(
-            Timeline::new(1. + f64::from(n) / 1000., 0., &[])
-                .ok_or("This timing adjustment is out of range.")?,
-        ),
-        Timing::Aligned(t) => Some(t),
-    };
-    let text = match map {
+    let text = match timing {
         Some(t) => subtitles::retime(&body, &t).ok_or("This subtitle could not be retimed.")?,
         None => body,
     };
@@ -692,14 +707,14 @@ fn drive(
     source: String,
     opts: Options,
     rx: mpsc::Receiver<Action>,
-    out: Arc<Mutex<Snapshot>>,
+    out: SharedSnapshot,
     signal: egui::Context,
     flags: Arc<Flags>,
 ) {
     if flags.closed() {
         return;
     }
-    let mut snap = out.lock().unwrap().clone();
+    let mut snap = (**out.lock().unwrap()).clone();
     let mut status = None;
     let observe_http = source.split_once("://").is_some_and(|(scheme, _)| {
         scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
@@ -717,6 +732,7 @@ fn drive(
     let mut dirty = true;
     let mut pending_preferences = true;
     let mut output_pending = true;
+    let wants_preroll = pgs_preroll(&source);
     let mut preroll = false;
     let mut output_delays = opts.output_delays;
     let mut chapters = chapters::Reader::default();
@@ -919,7 +935,7 @@ fn drive(
                     let backend = core.get("current-ao").unwrap_or_default();
                     if !backend.is_empty() {
                         output_pending = false;
-                        let output = if backend == "wasapi" {
+                        let output = if backend == endpoint::BACKEND {
                             endpoint::key()
                         } else {
                             None
@@ -957,7 +973,7 @@ fn drive(
                     snap.audio = core.get("aid").and_then(|s| s.parse().ok());
                     snap.sub = core.get("sid").and_then(|s| s.parse().ok());
                     snap.sub_codec = snap.sub.and_then(|_| core.get("current-tracks/sub/codec"));
-                    let want_preroll = pgs_preroll(&source, snap.sub_codec.as_deref());
+                    let want_preroll = wants_preroll(snap.sub_codec.as_deref());
                     if want_preroll != preroll {
                         match core.set(
                             "hr-seek-demuxer-offset",
@@ -995,12 +1011,7 @@ fn drive(
             if details {
                 last_details = Instant::now();
             }
-            {
-                let mut target = out.lock().unwrap();
-                if target.error.is_none() {
-                    *target = snap.clone()
-                }
-            }
+            publish(&out, &snap);
             if dirty {
                 signal.request_repaint();
             }
@@ -1013,6 +1024,43 @@ fn drive(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn paints_share_one_snapshot_until_the_next_sample_and_keep_terminal_errors() {
+        let session = Session {
+            generation: 0,
+            tx: mpsc::channel().0,
+            state: SharedSnapshot::default(),
+            worker: None,
+            flags: Default::default(),
+            paints: Default::default(),
+            updates: Default::default(),
+            _local: Default::default(),
+        };
+        let mut sample = Snapshot {
+            position: 12.,
+            codec: "h264".into(),
+            decoder: "fixture".into(),
+            ao: "null".into(),
+            version: "fixture".into(),
+            ..Default::default()
+        };
+        publish(&session.state, &sample);
+        let first = session.snapshot();
+        for _ in 0..120 {
+            assert!(Arc::ptr_eq(&first, &session.snapshot()));
+        }
+        sample.position = 12.083;
+        publish(&session.state, &sample);
+        let next = session.snapshot();
+        assert_eq!(first.position, 12.);
+        assert_eq!(next.position, 12.083);
+        assert_eq!(Arc::strong_count(&first), 1);
+        Arc::make_mut(&mut *session.state.lock().unwrap()).error = Some("render".into());
+        publish(&session.state, &sample);
+        assert!(next.error.is_none());
+        assert_eq!(session.snapshot().error.as_deref(), Some("render"));
+    }
+
     #[test]
     fn custom_face_is_scoped_to_the_session_and_preserves_ass() {
         use crate::{font_import, model::Profile};
@@ -1051,17 +1099,31 @@ mod tests {
     #[test]
     fn preroll_only_for_active_local_pgs() {
         let pgs = Some("hdmv_pgs_subtitle");
+        #[cfg(windows)]
         let movie = r"D:\Library\Movie.mkv";
-        assert!(pgs_preroll(movie, pgs));
+        #[cfg(target_os = "macos")]
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(target_os = "macos")]
+        let path = dir.path().canonicalize().unwrap().join("Movie.mkv");
+        #[cfg(target_os = "macos")]
+        let movie = {
+            std::fs::write(&path, b"media").unwrap();
+            let link = path.with_extension("link");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(!pgs_preroll(link.to_str().unwrap())(pgs));
+            path.to_str().unwrap()
+        };
+        let active = pgs_preroll(movie);
+        assert!(active(pgs));
         for codec in [None, Some("ass"), Some("subrip"), Some("webvtt")] {
-            assert!(!pgs_preroll(movie, codec))
+            assert!(!active(codec))
         }
         for source in [
             r"\\media\video.mkv",
             "https://example.org/clip",
             "http://127.0.0.1:9000/clip",
         ] {
-            assert!(!pgs_preroll(source, pgs))
+            assert!(!pgs_preroll(source)(pgs))
         }
     }
     #[test]

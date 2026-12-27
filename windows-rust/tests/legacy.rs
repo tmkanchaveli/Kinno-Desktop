@@ -1,3 +1,4 @@
+#![cfg(windows)]
 //! Optional cross-reader test uses only the isolated Gradle worker output.
 use kinno_windows::storage::Store;
 use std::{fs,path::PathBuf};

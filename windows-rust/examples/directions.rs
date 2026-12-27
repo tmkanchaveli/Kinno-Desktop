@@ -28,9 +28,9 @@ struct Study{frame:usize,requested:bool,out:PathBuf,art:Vec<TextureHandle>,brand
 impl Study{
     fn new(ctx:&Context)->Self{
         install(ctx);
-        let art=[include_bytes!("../../composeApp/src/commonMain/composeResources/drawable/kinno_live_studio.jpg").as_slice(),include_bytes!("../../composeApp/src/commonMain/composeResources/drawable/kinno_sports_arena.jpg"),include_bytes!("../../composeApp/src/commonMain/composeResources/drawable/kinno_sports_stadium.png")].iter().map(|a|texture(ctx,"scene",a).unwrap()).collect();
+        let art=[include_bytes!("../assets/kinno_live_studio.jpg").as_slice(),include_bytes!("../assets/kinno_sports_arena.jpg"),include_bytes!("../assets/kinno_sports_stadium.png")].iter().map(|a|texture(ctx,"scene",a).unwrap()).collect();
         let logos=kinno_windows::labels::NETWORKS.iter().map(|(id,_)|texture(ctx,"network",vector(&id.to_string(),4)).unwrap()).collect();
-        Self{frame:0,requested:false,out:std::env::args_os().nth(1).unwrap().into(),art,brand:texture(ctx,"word",vector("word",4)).unwrap(),logos}
+        Self{frame:0,requested:false,out:std::env::args_os().nth(1).unwrap().into(),art,brand:texture(ctx,"type",vector("type",4)).unwrap(),logos}
     }
     fn home(&self,p:&Painter,a:usize){
         let warm=rgb(0xff9450);let white=rgb(0xfffaf2);let faint=Color32::from_white_alpha(32);

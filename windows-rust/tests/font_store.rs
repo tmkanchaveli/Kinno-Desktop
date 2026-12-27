@@ -1,7 +1,9 @@
 use kinno_windows::{
     caption_fonts::Library, font_import, prefs::Key, storage::Store,
 };
-use std::{fs,os::windows::fs::OpenOptionsExt};
+use std::fs;
+#[path = "support/deny_save.rs"]
+mod test_store;
 const FONT:&[u8]=include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const ID:&str="custom-d32d6d2c-6df9-4055-9626-f40087b219b4";
 
@@ -16,7 +18,7 @@ fn reviewed_file_survives_locked_save_and_does_not_cross_profiles(){
     let mut review=Library::snapshot(&s).unwrap().prepare(&file).unwrap();
     assert_eq!(review.preview(),FONT);
     fs::write(&file,b"changed input").unwrap();
-    let lock=fs::OpenOptions::new().read(true).share_mode(1).open(root.join("kinno.state")).unwrap();
+    let lock=test_store::deny_save(root.join("kinno.state"));
     assert!(review.save(&mut s).is_err());
     assert_eq!(Key::Face.value(s.data()),"serif");
     assert!(font_import::list(s.data().active()).unwrap().is_empty());
@@ -32,7 +34,7 @@ fn reviewed_file_survives_locked_save_and_does_not_cross_profiles(){
     assert!(viewer.remove(&mut s,&id).is_err());
     assert!(s.edit(|d|Key::Face.set(d,Some(&id))).is_err());
     s.edit(|d|d.switch(1)).unwrap();
-    let lock=fs::OpenOptions::new().read(true).share_mode(1).open(root.join("kinno.state")).unwrap();
+    let lock=test_store::deny_save(root.join("kinno.state"));
     assert!(viewer.remove(&mut s,&id).is_err());
     assert_eq!(Key::Face.value(s.data()),id);
     drop(lock);

@@ -8,7 +8,9 @@ use kinno_windows::{
     tmdb::Row,
 };
 use serde_json::{Value as V, json};
-use std::{fs, os::windows::fs::OpenOptionsExt};
+use std::fs;
+#[path = "support/deny_save.rs"]
+mod test_store;
 
 fn provider() -> Addon {
     Addon {
@@ -226,11 +228,7 @@ fn failed_replace_leaves_memory_and_bytes_then_retry_and_reopen_are_stable() {
     let state = tmp.path().join("kinno.state");
     let initial = store.data().clone();
     let bytes = fs::read(&state).unwrap();
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(&state)
-        .unwrap();
+    let lock = test_store::deny_save(&state);
     assert!(store.edit(home::reset).is_err());
     assert!(store.data() == &initial);
     assert_eq!(fs::read(&state).unwrap(), bytes);
@@ -242,11 +240,7 @@ fn failed_replace_leaves_memory_and_bytes_then_retry_and_reopen_are_stable() {
     let mut reopened = Store::open(tmp.path()).unwrap();
     assert!(reopened.data().active().settings == prefs);
     assert!(reopened.data().active().set_pages == initial.active().set_pages);
-    let _hold = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(&state)
-        .unwrap();
+    let _hold = test_store::deny_save(&state);
     reopened.edit(home::reset).unwrap();
     assert_eq!(fs::read(&state).unwrap(), written);
 }

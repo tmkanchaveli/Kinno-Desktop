@@ -461,10 +461,7 @@ const UPDATED_LAYOUT: &str = r#"[{"type":"text","key":"caption","label":"Caption
 #[test]
 fn form_reopen_while_state_is_locked_is_read_only_and_changes_are_atomic() {
     use crate::storage::Store;
-    use std::{
-        fs::{self, OpenOptions},
-        os::windows::fs::OpenOptionsExt,
-    };
+    use std::fs;
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     store
@@ -480,11 +477,7 @@ fn form_reopen_while_state_is_locked_is_read_only_and_changes_are_atomic() {
     let before = fs::read(&state).unwrap();
     let saved = store.data().active().plugins.clone();
     let original = layout_data(store.data(), ID).unwrap();
-    let hold = OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(&state)
-        .unwrap();
+    let hold = crate::test_store::deny_save(&state);
     for form in [LAYOUT, SAME_LAYOUT] {
         store.edit(|d| original.apply_layout_data(d, form)).unwrap();
         assert!(original.check_data(store.data()).is_ok());

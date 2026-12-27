@@ -79,18 +79,22 @@ impl About {
         line(
             ui.painter(),
             title.translate(vec2(0., 27.)),
-            "Windows   ·   x64",
+            if cfg!(windows) { "Windows   ·   x64" }
+            else if cfg!(target_arch = "aarch64") { "macOS   ·   Apple Silicon" }
+            else { "macOS   ·   Intel" },
             body(15.),
             DIM,
         );
-        describe(ui, r, concat!("Kinno ",env!("CARGO_PKG_VERSION"),", Windows, x64"), false);
-        if let Some(details) = crate::windows_shell::report() {
+        let platform = if cfg!(windows) { "Windows, x64" }
+            else if cfg!(target_arch = "aarch64") { "macOS, Apple Silicon" } else { "macOS, Intel" };
+        describe(ui, r, &format!("Kinno {}, {platform}", env!("CARGO_PKG_VERSION")), false);
+        if let Some(details) = crate::shell::report() {
             caption(ui, "Last unexpected exit");
             note(ui, &details, FG);
-            note(ui, "Saved on this PC only. No viewing history or account details.", DIM);
+            note(ui, kinno_windows::device_text!("Saved on this ", " only. No viewing history or account details."), DIM);
             let area = slot(ui, 54.);
             if text_button(ui, "dismiss-crash", rect(area.left(),area.top(),168.,42.), "Dismiss report", Tone::Neutral) {
-                if crate::windows_shell::dismiss() {
+                if crate::shell::dismiss() {
                     focus::request("about-privacy");
                 } else {
                     self.error = "Couldn't remove the report. Check access to Kinno's data folder.".into()

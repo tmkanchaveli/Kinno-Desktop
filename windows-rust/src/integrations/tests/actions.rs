@@ -516,10 +516,7 @@ fn full_refresh_preserves_both_completion_and_partial_rewatch() {
 #[test]
 fn locked_save_never_dispatches_or_reserves_and_restart_keeps_only_local_intent() {
     use crate::storage::Store;
-    use std::{
-        fs::{self, OpenOptions},
-        os::windows::fs::OpenOptionsExt,
-    };
+    use std::fs;
     let mut s = Server::new(|_| panic!("uncommitted change dispatched"));
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("private");
@@ -538,13 +535,9 @@ fn locked_save_never_dispatches_or_reserves_and_restart_keeps_only_local_intent(
         .unwrap();
     let path = root.join("kinno.state");
     let data = fs::read(&path).unwrap();
-    assert!(data.starts_with(b"dpapi:v1:") && !data.windows(11).any(|w| w == b"unit-access"));
+    assert!(data.starts_with(crate::storage::PREFIX) && !data.windows(11).any(|w| w == b"unit-access"));
     let row = ui::pending(store.data().active(), Trakt).remove(0);
-    let lock = OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(&path)
-        .unwrap();
+    let lock = crate::test_store::deny_save(&path);
     assert!(store.edit(|d| row.send(d.active_mut(), false)).is_err());
     assert!(store.edit(|d| row.discard(d.active_mut())).is_err());
     assert!(
@@ -672,4 +665,46 @@ fn revealing_one_list_retains_receipts_for_other_destinations() {
     assert_eq!(after[0].present, Some(false));
     assert_eq!(after[1].present, Some(false));
     assert_eq!(s.finish(), 3);
+}
+
+#[test]
+fn trakt_short_stop_does_not_block_the_next_report() {
+    let server = Server::new(|_| panic!("staging must not send"));
+    let mut p = viewer(&server, Trakt);
+    ui::set_reporting(&mut p, Trakt, true).unwrap();
+    ui::set_automatic(&mut p, Trakt, true).unwrap();
+    let recorder = ui::playback(&p).unwrap();
+    let t = series();
+    let ep = t.episodes.first();
+    let key = t.episode_key(ep.unwrap());
+    let bookmark = Progress::from_playback(21.5, Some(3300.), false, "source".into()).unwrap();
+    p.record(&key, bookmark.clone());
+    for early in [measured(0), bookmark.clone(), measured(999)] {
+        assert!(!recorder.queue(&mut p, &t, ep, Phase::Stop, &early).unwrap());
+    }
+    assert!(p.progress[&key] == bookmark && p.pending.contains(&key));
+    assert_eq!(p.tracking.pending(Trakt), 0);
+    assert!(
+        recorder
+            .queue(&mut p, &t, ep, Phase::Stop, &measured(1000))
+            .unwrap()
+    );
+    assert_eq!(ui::automatic_ready(&p), Some(Trakt));
+    assert!(
+        recorder
+            .queue(&mut p, &t, t.episodes.get(1), Phase::Start, &measured(0))
+            .unwrap()
+    );
+    assert!(
+        recorder
+            .queue(
+                &mut p,
+                &t,
+                t.episodes.get(1),
+                Phase::Stop,
+                &measured(100_000)
+            )
+            .unwrap()
+    );
+    assert_eq!(p.tracking.pending(Trakt), 3);
 }

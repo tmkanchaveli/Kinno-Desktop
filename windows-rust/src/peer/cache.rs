@@ -4,15 +4,20 @@ use super::Result;
 use std::{
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Read, Write},
+    path::{Path, PathBuf},
+};
+#[cfg(windows)]
+use std::{
     os::windows::{
         ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt},
+        fs::OpenOptionsExt,
         io::AsRawHandle,
     },
-    path::{Component, Path, PathBuf, Prefix},
+    path::{Component, Prefix},
 };
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_READONLY, FILE_DISPOSITION_INFO,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, GetDriveTypeW,
     GetFileInformationByHandle, SetFileInformationByHandle,
@@ -73,7 +78,7 @@ impl Scope {
     }
 
     fn marker(self) -> Vec<u8> {
-        format!("Kinno Windows peer cache v2\n{}\n", self.folder()).into_bytes()
+        format!("Kinno {} peer cache v2\n{}\n", crate::SYSTEM_NAME, self.folder()).into_bytes()
     }
 }
 
@@ -85,12 +90,13 @@ pub struct CacheState {
 }
 
 fn regular(meta: &fs::Metadata, dir: bool) -> bool {
-    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    !crate::storage::linked(meta)
         && if dir { meta.is_dir() } else { meta.is_file() }
 }
 
 // Keep all parent directories open without delete sharing so a directory
 // cannot be swapped for a junction between verification and use.
+#[cfg(windows)]
 fn directory(path: &Path) -> Result<File> {
     let f = OpenOptions::new()
         .read(true)
@@ -104,6 +110,7 @@ fn directory(path: &Path) -> Result<File> {
     Ok(f)
 }
 
+#[cfg(windows)]
 pub(super) fn pin_local(root: &Path) -> Result<Vec<File>> {
     let mut parts = root.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
@@ -141,6 +148,35 @@ pub(super) fn pin_local(root: &Path) -> Result<Vec<File>> {
     Ok(pins)
 }
 
+#[cfg(target_os = "macos")]
+fn directory(path: &Path) -> Result<File> {
+    crate::macos::open_local(path, true).map_err(|_| ERROR.into())
+}
+#[cfg(target_os = "macos")]
+pub(super) fn pin_local(root: &Path) -> Result<Vec<File>> {
+    Ok(vec![directory(root)?])
+}
+fn exclusive(path: &Path, fresh: bool) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(fresh).create_new(fresh);
+    #[cfg(windows)]
+    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).share_mode(0);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, MetadataExt};
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK);
+        let file = options.open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 || !crate::macos::owned(&meta) {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        file.try_lock().map_err(|_| ErrorKind::WouldBlock)?;
+        Ok(file)
+    }
+    #[cfg(windows)]
+    options.open(path)
+}
+
 pub(super) struct Lease {
     pub state: PathBuf,
     pub cache: PathBuf,
@@ -168,15 +204,9 @@ impl Lease {
             Ok(_) => false,
         };
         pins.push(directory(&path)?);
-        let mut lock = OpenOptions::new()
-            .read(true)
-            .write(fresh)
-            .create_new(fresh)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .share_mode(0)
-            .open(path.join("owner"))
+        let mut lock = exclusive(&path.join("owner"), fresh)
             .map_err(|e| {
-                if e.raw_os_error() == Some(32) {
+                if (cfg!(windows) && e.raw_os_error() == Some(32)) || e.kind() == ErrorKind::WouldBlock {
                     BUSY
                 } else {
                     ERROR
@@ -244,13 +274,7 @@ impl Lease {
             return Ok(used);
         }
         let path = self.cache.join("kinno-review-v1.block");
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .share_mode(0)
-            .open(&path)
-        {
+        match exclusive(&path, true) {
             Ok(mut f) => {
                 f.write_all(&vec![0x5a; BLOCK as usize])
                     .and_then(|()| f.sync_all())
@@ -273,6 +297,7 @@ enum Operation {
     Delete,
 }
 
+#[cfg(windows)]
 fn file_size(path: &Path, op: Operation) -> Result<u64> {
     let rights = if op == Operation::Read {
         FILE_READ_ATTRIBUTES
@@ -313,6 +338,19 @@ fn file_size(path: &Path, op: Operation) -> Result<u64> {
         }
     }
     Ok((u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow))
+}
+
+#[cfg(target_os = "macos")]
+fn file_size(path: &Path, op: Operation) -> Result<u64> {
+    let file = crate::macos::open_local(path, false).map_err(|_| ERROR)?;
+    let meta = file.metadata().map_err(|_| ERROR)?;
+    if !crate::macos::owned(&meta) || (op != Operation::Read && meta.permissions().readonly()) {
+        return Err(ERROR.into());
+    }
+    if op == Operation::Delete {
+        crate::macos::remove_owned(path, &file, false).map_err(|_| ERROR)?;
+    }
+    Ok(meta.len())
 }
 
 fn scan(path: &Path, op: Operation, check: &dyn Fn() -> Result<()>) -> Result<u64> {

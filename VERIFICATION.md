@@ -2,13 +2,34 @@
 
 ## Source checkout
 
-The Windows x64 MSVC checkout built in release mode with Rust 1.95, the locked Cargo dependencies and no generated sign-in configuration. The 1.2.0 source build passed 432 library tests and 78 application tests. Four opt-in tests were excluded. The development machine had a populated Cargo cache.
+The Windows x64 MSVC checkout built in release mode with Rust 1.95, the locked Cargo dependencies and no generated sign-in configuration. The 1.3.0 source build passed 448 library tests and 84 application tests. Four opt-in tests were excluded. The development machine had a populated Cargo cache.
 
 ```powershell
 Set-Location windows-rust
 cargo test --locked --lib --bin kinno
 cargo build --locked --release --bin kinno
 ```
+
+## Windows 1.3.0
+
+The installed Windows x64 executable has SHA-256 `bacd6f60f1037bca5c967ad94d8b2a386c998708e79c48f625e27a87f90916f5`. The standalone test package and Setup image contain the same executable. The full development suite passed 725 tests with 11 opt-in cases skipped. The source-only checks above overlap this suite.
+
+### Installation and settings
+
+- On the main PC, Setup upgraded 1.2.0 to the first 1.3.0 build. After two Trakt corrections, the final installer replaced the earlier build of the same version. The dependencies were already staged. All 165 installed files matched, both shortcuts targeted the new executable and the desktop shortcut reopened Kinno. Protected viewer data matched byte for byte before launch.
+- In a separate Windows environment, the final MSI upgraded 1.2.0 and passed uninstall and manual recovery with two test profiles. The guest tested Windows Installer directly. Application control there blocked the unsigned outer installer in an earlier test. Managed computers can restrict unsigned software.
+- All 112 settings passed across 52 isolated workflows, plus seven account workflows and four additional switch checks. The Live TV test timed out on the playlist form in the parallel run. Its three settings passed on an isolated repeat using the same executable.
+
+### Playback and Trakt
+
+- The final executable played a controlled HTTP stream for 45.5 seconds at normal speed. All 10 picture samples advanced. Across 92 probes there were no reported frame drops, sampled buffering or save errors. Audio and caption changes worked, and playback resumed within 84 ms of the saved position.
+- The first build ran a 165.5-second controlled HTTP test with 34 advancing picture samples and no reported dropped frames or sampled buffering. Local, downloaded and HTTP playback resumed within 84 ms. Peak private memory was about 4.1 MiB higher than 1.2.0 and CPU time increased in the matched interval. These tests cannot rule out brief stalls, establish long-session stability or predict third-party streaming performance.
+- Five provider scenarios covered backup choice, retry limits, rate limits and cancellation. Simulated storage failures retained committed progress. Isolated tracker tests covered incomplete history, retry, reset, rewatch, viewer separation and interrupted delivery.
+- A sub-1% stop survived a restart at exactly 1,833 ms locally. A later 42% stop reached a test service with no backlog. On a linked account, a full Trakt read and repeated History refreshes confirmed a watched episode and a separate local bookmark. Continue Watching showed the unfinished episode once and excluded the completed one. Two matching completion conflicts cleared without changing saved playback positions.
+
+### Artwork
+
+On the first build, three controlled cold runs per path and version measured the time to load 60 posters. Median time during an interrupted load fell from 1,999 ms to 1,324 ms. With no interruption it fell from 1,815 ms to 1,210 ms. Network, genre, featured and collection checks used isolated data. The final changes were limited to Trakt and its tests. Real provider and network times will vary.
 
 ## Windows 1.2.0
 

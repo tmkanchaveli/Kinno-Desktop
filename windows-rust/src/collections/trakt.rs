@@ -94,7 +94,7 @@ impl Picker {
 
         let r = slot(ui, 62.);
         let width = if r.width() < 440. { 92. } else { 118. };
-        if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             focus::request("list-query")
         }
         let resp = edit_line(

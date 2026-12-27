@@ -192,7 +192,7 @@ fn guard_holds_file_and_directories_and_refuses_tamper_or_hard_links() {
     let part = path.with_extension("part");
     ready.release.size = fs::copy(std::env::current_exe().unwrap(), &part).unwrap();
     ready.release.digest = format!("{:x}", Sha256::digest(fs::read(&part).unwrap()));
-    files::executable(&part).unwrap();
+    files::executable(&part, false).unwrap();
     fs::rename(&part, &path).unwrap();
     let guard = ready.verify(&alive).unwrap();
     assert_eq!(guard.path(), path);

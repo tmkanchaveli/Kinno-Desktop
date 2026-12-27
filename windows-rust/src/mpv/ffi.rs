@@ -1,7 +1,11 @@
 //! Thin ABI subset checked against f6c116491, include/mpv/{client,render,render_gl}.h.
 //! The bundled library is selected by absolute path and digest, never PATH or cwd.
 use eframe::glow::{self, HasContext};
+#[cfg(target_os = "macos")]
+use libloading::os::unix::Library;
+#[cfg(windows)]
 use libloading::os::windows::Library;
+#[cfg(windows)]
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_ulong, c_void},
@@ -9,6 +13,7 @@ use std::{
     ptr,
     sync::Arc,
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Graphics::OpenGL::wglGetProcAddress,
     System::LibraryLoader::{
@@ -103,10 +108,31 @@ api! {
     mpv_render_context_update(Handle)->u64,
     mpv_render_context_render(Handle,*const Param)->c_int,
 }
+#[cfg(windows)]
 const F6C116491: &str = "07c68bb211f23a218ded0a36eb12207dc3aeb44e5318ffca6ce9dcc7c3173906";
+#[cfg(windows)]
 pub const DIGEST: &str = F6C116491;
 impl Api {
     pub fn load(path: &Path) -> Result<Arc<Self>, String> {
+        #[cfg(target_os = "macos")]
+        let library = {
+            let image = crate::macos::libraries::Image::verified("libmpv.2.dylib")?;
+            if image.path() != path { return Err("Use Kinno's bundled playback engine.".into()) }
+            image.load()?
+        };
+        #[cfg(windows)]
+        let library = Self::load_windows(path)?;
+        // SAFETY: only the verified platform image can reach this binding.
+        let api = unsafe { Self::bind(library)? };
+        let v = unsafe { (api.mpv_client_api_version)() };
+        if v >> 16 != 2 || v & 65535 < 5 {
+            return Err("This playback engine needs client API 2.5.".into());
+        }
+        Ok(Arc::new(api))
+    }
+
+    #[cfg(windows)]
+    fn load_windows(path: &Path) -> Result<Library, String> {
         use std::os::windows::fs::OpenOptionsExt;
         let path = path
             .canonicalize()
@@ -130,12 +156,7 @@ impl Api {
             )
         }
         .map_err(|_| "Windows couldn't load the playback engine or one of its dependencies.")?;
-        let api = unsafe { Self::bind(library)? };
-        let v = unsafe { (api.mpv_client_api_version)() };
-        if v >> 16 != 2 || v & 65535 < 5 {
-            return Err("This playback engine needs client API 2.5.".into());
-        }
-        Ok(Arc::new(api))
+        Ok(library)
     }
 }
 fn string(s: &str) -> Result<CString, String> {
@@ -148,6 +169,17 @@ fn check(code: c_int, what: &str) -> Result<(), String> {
         Ok(())
     }
 }
+// A libmpv build without scripting does not register the corresponding
+// switches. Disabling an absent feature is already satisfied. No other
+// setting or error can be ignored, including attempts to enable scripting.
+#[cfg(any(test, target_os = "macos"))]
+fn absent_script_switch(code: c_int, key: &str, value: &str) -> bool {
+    const MPV_ERROR_OPTION_NOT_FOUND: c_int = -5;
+    code == MPV_ERROR_OPTION_NOT_FOUND
+        && value == "no"
+        && matches!(key, "load-scripts" | "osc" | "ytdl")
+}
+
 pub(super) enum Notice {
     Http(u16),
     Loaded,
@@ -188,10 +220,12 @@ impl Core {
         };
         for (key, val) in options {
             let (k, v) = (string(key)?, string(val)?);
-            check(
-                unsafe { (this.api.mpv_set_option_string)(ptr, k.as_ptr(), v.as_ptr()) },
-                &format!("Can't set {key}"),
-            )?;
+            let result = unsafe { (this.api.mpv_set_option_string)(ptr, k.as_ptr(), v.as_ptr()) };
+            #[cfg(target_os = "macos")]
+            if absent_script_switch(result, key, val) {
+                continue;
+            }
+            check(result, &format!("Can't set {key}"))?;
         }
         check(
             unsafe { (this.api.mpv_initialize)(ptr) },
@@ -283,6 +317,14 @@ impl Drop for Core {
         unsafe { (self.api.mpv_terminate_destroy)(self.ptr) }
     }
 }
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn address(_: Handle, name: *const c_char) -> Handle {
+    if name.is_null() { return ptr::null_mut() }
+    // SAFETY: the system OpenGL framework is already linked by the window
+    // backend. libmpv supplies a NUL-terminated symbol, valid for this call.
+    unsafe { libc::dlsym(libc::RTLD_DEFAULT, name) }
+}
+#[cfg(windows)]
 unsafe extern "C" fn address(_: Handle, name: *const c_char) -> Handle {
     if name.is_null() {
         return ptr::null_mut();
@@ -307,13 +349,16 @@ unsafe extern "C" fn address(_: Handle, name: *const c_char) -> Handle {
 // retires them. eframe owns presentation here, so that loop never runs.
 // Basic control has no host-mapped uploads (vo_libmpv.c:201, ra_gl.c:503).
 // Recheck both paths on a DLL or render mode change. See PLAYBACK.md.
+#[cfg(windows)]
 fn external_swap_only(digest: &str, version: Option<&str>, advanced: bool) -> bool {
     !advanced && digest == F6C116491 && version == Some("mpv v0.40.0-465-gf6c116491")
 }
+#[cfg(windows)]
 unsafe extern "system" fn no_swap_fence(_: u32, _: u32) -> Handle {
     // A null result leaves the unused latency queue empty.
     ptr::null_mut()
 }
+#[cfg(windows)]
 unsafe extern "C" fn basic_address(ctx: Handle, name: *const c_char) -> Handle {
     // SAFETY: forward the loader's original arguments. An unavailable symbol
     // stays unavailable. Only this embedded renderer receives the substitute.
@@ -344,9 +389,13 @@ pub(super) struct Renderer {
 impl Renderer {
     pub fn new(core: Arc<Core>, wake: super::Wake) -> Result<Self, String> {
         let mut advanced = 0i32;
+        #[cfg(windows)]
         let external =
             external_swap_only(DIGEST, core.get("mpv-version").as_deref(), advanced != 0);
         let mut init = GlInit {
+            #[cfg(target_os = "macos")]
+            address,
+            #[cfg(windows)]
             address: if external { basic_address } else { address },
             ctx: ptr::null_mut(),
         };
@@ -433,8 +482,23 @@ impl Drop for Renderer {
     }
 }
 
+#[test]
+fn absent_player_options_are_only_optional_when_disabling_compiled_out_scripts() {
+    for switch in ["load-scripts", "osc", "ytdl"] {
+        assert!(absent_script_switch(-5, switch, "no"));
+        assert!(!absent_script_switch(-5, switch, "yes"));
+        for code in [-7, -6, -4, -1, 0] {
+            assert!(!absent_script_switch(code, switch, "no"));
+        }
+    }
+    for required in ["config", "terminal", "sub-fonts-dir", "vo", "hwdec", "network-timeout"] {
+        assert!(!absent_script_switch(-5, required, "no"));
+    }
+}
+
 #[cfg(test)]
 #[test]
+#[cfg(windows)]
 fn only_pinned_basic_gl_uses_the_external_swap_workaround() {
     let version = Some("mpv v0.40.0-465-gf6c116491");
     assert!(external_swap_only(F6C116491, version, false));

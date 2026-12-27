@@ -1,4 +1,4 @@
-//! Local Windows package credits. A catalog reads the existing crate index once,
+//! Local desktop package credits. A catalog reads the existing crate index once,
 //! with metadata-only checks for the referenced files. Text is read on demand.
 //! No browsing, execution of links, directory crawling, or profile access.
 use crate::storage::Result;
@@ -17,6 +17,9 @@ mod community;
 mod local;
 pub use community::{CREDITS, Credit, Directory, PRIVACY_URL, Person};
 
+#[cfg(target_os = "macos")]
+const MISSING: &str = "The local notices are unavailable. Restore the Kinno app and try again.";
+#[cfg(windows)]
 const MISSING: &str = "The local notices are unavailable. Check the Windows package and try again.";
 const DAMAGED: &str = "This notice is missing or damaged. Restore the package and try again.";
 const MAX_TEXT: usize = 256 * 1024;
@@ -42,10 +45,14 @@ const FIXED: [(&str, &str, Document, &str); 6] = [
         "81cbae84a29ce7e770bf2bc7b178e50bda0ce8de6067aba661b0bc7b05b562f8",
     ),
     (
-        "Windows package",
+        if cfg!(windows) { "Windows package" } else { "macOS package" },
         "Project credits, runtime components and distribution status",
         Document::Notice,
-        "a9650b02b72a1dc3916fdd3070dd8be13315ea1f94cef4a2b0f015c849eeb31b",
+        if cfg!(windows) {
+            "a9650b02b72a1dc3916fdd3070dd8be13315ea1f94cef4a2b0f015c849eeb31b"
+        } else {
+            "5901e67a8e526732dc22106a5b1d1468f6a3207cb5ad1088b55e5ecd85edc9c9"
+        },
     ),
     (
         "Inter",
@@ -221,7 +228,15 @@ pub struct Catalog(Arc<Index>);
 impl Catalog {
     pub fn packaged() -> Result<Self> {
         let exe = std::env::current_exe().map_err(|_| MISSING)?;
-        Self::open(exe.parent().ok_or(MISSING)?)
+        let bin = exe.parent().ok_or(MISSING)?;
+        #[cfg(windows)]
+        { Self::open(bin) }
+        #[cfg(target_os = "macos")]
+        {
+            let contents = bin.parent().ok_or(MISSING)?;
+            if !bin.ends_with("MacOS") || !contents.ends_with("Contents") { return Err(MISSING.into()) }
+            Self::open(&contents.join("Resources"))
+        }
     }
     /// A local package directory, never a user-provided manifest or external URL.
     pub fn open(root: &Path) -> Result<Self> {

@@ -117,26 +117,43 @@ pub fn clock(unix:i64)->String{local(unix,false)}
 pub fn dated(unix:i64)->String{local(unix,true)}
 pub fn calendar_day(unix:i64)->String{
     let Some((utc,local))=clock_parts(unix)else{return String::new()};
-    let (year,month,day)=local.map_or((utc.year()as u16,utc.month()as u16,utc.day()as u16),|t|(t.wYear,t.wMonth,t.wDay));
+    let (year,month,day)=local.map_or((utc.year()as u16,utc.month()as u16,utc.day()as u16),|t|(t.year,t.month,t.day));
     format!("{year:04}-{month:02}-{day:02}")
 }
-fn clock_parts(unix:i64)->Option<(time::OffsetDateTime,Option<windows_sys::Win32::Foundation::SYSTEMTIME>)>{
+struct CivilTime { year: u16, month: u16, day: u16, weekday: u16, hour: u16, minute: u16 }
+fn clock_parts(unix: i64) -> Option<(time::OffsetDateTime, Option<CivilTime>)> {
+    let utc = time::OffsetDateTime::from_unix_timestamp(unix).ok()?;
+    Some((utc, civil_time(utc)))
+}
+#[cfg(target_os = "macos")]
+fn civil_time(utc: time::OffsetDateTime) -> Option<CivilTime> {
+    let timestamp = utc.unix_timestamp();
+    let mut out = std::mem::MaybeUninit::uninit();
+    // SAFETY: localtime_r uses the caller's buffer and the offset at this instant.
+    if unsafe { libc::localtime_r(&timestamp, out.as_mut_ptr()) }.is_null() { return None }
+    let t = unsafe { out.assume_init() };
+    Some(CivilTime { year: (t.tm_year + 1900).try_into().ok()?,
+        month: (t.tm_mon + 1) as u16, day: t.tm_mday as u16,
+        weekday: t.tm_wday as u16, hour: t.tm_hour as u16, minute: t.tm_min as u16 })
+}
+#[cfg(windows)]
+fn civil_time(utc: time::OffsetDateTime) -> Option<CivilTime> {
     use windows_sys::Win32::{Foundation::SYSTEMTIME,System::Time::SystemTimeToTzSpecificLocalTimeEx};
-    let utc=time::OffsetDateTime::from_unix_timestamp(unix).ok()?;
     let input=SYSTEMTIME{wYear:utc.year() as u16,wMonth:utc.month() as u16,wDay:utc.day().into(),wHour:utc.hour().into(),wMinute:utc.minute().into(),wSecond:utc.second().into(),..Default::default()};
     let mut out=SYSTEMTIME::default();
     // SAFETY: Windows reads and writes stack values synchronously. A null zone
     // selects the PC's time zone, including rules at the programme's own date.
     let success=unsafe{SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(),&input,&mut out)}!=0;
-    Some((utc,success.then_some(out)))
+    success.then_some(CivilTime { year: out.wYear, month: out.wMonth, day: out.wDay,
+        weekday: out.wDayOfWeek, hour: out.wHour, minute: out.wMinute })
 }
 fn local(unix:i64,day:bool)->String{
     let Some((utc,local))=clock_parts(unix)else{return "––:––".into()};
     let Some(out)=local else{return format!("{:02}:{:02} UTC",utc.hour(),utc.minute())};
     if day{
-        let name=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][out.wDayOfWeek.min(6)as usize];
-        format!("{name} {}   {:02}:{:02}",out.wDay,out.wHour,out.wMinute)
-    }else{format!("{:02}:{:02}",out.wHour,out.wMinute)}
+        let name=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][out.weekday.min(6)as usize];
+        format!("{name} {}   {:02}:{:02}",out.day,out.hour,out.minute)
+    }else{format!("{:02}:{:02}",out.hour,out.minute)}
 }
 #[derive(Clone,Default,Serialize,Deserialize)]
 pub struct Snapshot{

@@ -119,7 +119,7 @@ impl Manager{
         summary(ui,brand,c,None);
         if self.old.is_some(){
             let r=slot(ui,66.);
-            if toggle_row(ui,"server-enabled",r,"Use this server",if c.enabled{"On · Show selected libraries"}else{"Off · Keep settings on this PC"},c.enabled).clicked(){c.enabled=!c.enabled}
+            if toggle_row(ui,"server-enabled",r,"Use this server",if c.enabled{"On · Show selected libraries"}else{kinno_windows::device_text!("Off · Keep settings on this ")},c.enabled).clicked(){c.enabled=!c.enabled}
         }
         heading(ui,"Libraries");
         if c.libraries.is_empty(){note(ui,"This account has no supported video libraries. Check access and refresh.",DIM)}
@@ -139,7 +139,7 @@ impl Manager{
         }
         heading(ui,"Title information");
         let r=slot(ui,72.);
-        if toggle_row(ui,"import-state",r,"Server watch history","Keep newer positions on this PC",c.import_watch_state).clicked(){c.import_watch_state=!c.import_watch_state}
+        if toggle_row(ui,"import-state",r,"Server watch history",kinno_windows::device_text!("Keep newer positions on this "),c.import_watch_state).clicked(){c.import_watch_state=!c.import_watch_state}
         let r=slot(ui,72.);
         if toggle_row(ui,"catalog-meta",r,"Use catalog metadata","Match by IMDb ID in your add-ons",c.use_catalog_metadata).clicked(){c.use_catalog_metadata=!c.use_catalog_metadata}
         note(ui,"Playback reports go to this server. Private video links stay out of Watch Party.",DIM);
@@ -224,7 +224,7 @@ impl Manager{
                     let c=self.old.as_ref().or(self.draft.as_ref()).unwrap();
                     summary(ui,brand,c,None);
                     let msg=if deleting{
-                        if self.forgot{"Kinno couldn’t finish signing out. Forget the connection on this PC? The session may still be active on the server."}
+                        if self.forgot{kinno_windows::device_text!("Kinno couldn’t finish signing out. Forget the connection on this ", "? The session may still be active on the server.")}
                         else{"Sign out and remove this server from the current profile? Your media stays on the server."}
                     }else{"Discard these changes to the connection and library selection?"};
                     note(ui,msg,FG);

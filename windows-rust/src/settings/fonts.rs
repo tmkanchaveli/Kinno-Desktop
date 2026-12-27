@@ -123,7 +123,7 @@ impl Picker{
                 colors::preview(ui,art,sample,store.data(),Some((Key::Face,&review.font.id)));
                 let label=if review.font.name==review.font.family{review.font.name.clone()}else{format!("{}  ·  {}",review.font.name,review.font.family)};
                 caption(ui,&label);
-                note(ui,"Use this font for plain text captions in new videos. The private copy stays on this PC for this profile.",DIM);
+                note(ui,kinno_windows::device_text!("Use this font for plain text captions in new videos. The private copy stays on this ", " for this profile."),DIM);
                 if !self.error.is_empty(){note(ui,&self.error,ERROR)}
                 let row=slot(ui,55.);
                 save=text_button(ui,"font-use",rect(row.left(),row.top(),149.,48.),if self.error.is_empty(){"Use font"}else{"Retry"},Tone::Primary);

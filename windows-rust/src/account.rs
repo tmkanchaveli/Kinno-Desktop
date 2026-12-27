@@ -641,7 +641,7 @@ impl AccountPage {
             heading(ui, "Disconnect account?");
             note(
                 ui,
-                "This signs out the linked profiles on this PC. Sign in again to reopen their local data. Nothing will be deleted on the server.",
+                kinno_windows::device_text!("This signs out the linked profiles on this ", ". Sign in again to reopen their local data. Nothing will be deleted on the server."),
                 DIM,
             );
             if let Some(e) = &self.error {
@@ -698,7 +698,7 @@ impl AccountPage {
             } else if p.replica.enabled {
                 "Library and progress sync is on for this viewer."
             } else {
-                "Sync is off. Open a profile again to read its latest library and progress. Your changes stay on this PC."
+                kinno_windows::device_text!("Sync is off. Open a profile again to read its latest library and progress. Your changes stay on this ", ".")
             },
             DIM,
         );

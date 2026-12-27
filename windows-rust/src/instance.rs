@@ -3,12 +3,16 @@
 use std::{
     fs::{self, File, OpenOptions}, io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener,TcpStream},
-    os::windows::{ffi::OsStrExt, fs::MetadataExt}, path::{Path,PathBuf},
-    ptr, sync::{atomic::{AtomicBool,Ordering},mpsc::{self,Receiver,SyncSender},Arc,OnceLock},
+    path::{Path,PathBuf},
+    sync::{atomic::{AtomicBool,Ordering},mpsc::{self,Receiver,SyncSender},Arc,OnceLock},
     thread::{self,JoinHandle}, time::{Duration, Instant}
 };
+#[cfg(windows)]
 use base64::{Engine as _,engine::general_purpose::URL_SAFE_NO_PAD};
 use subtle::ConstantTimeEq;
+#[cfg(windows)]
+use std::{os::windows::{ffi::OsStrExt,fs::MetadataExt},ptr};
+#[cfg(windows)]
 use windows_sys::Win32::{Foundation::LocalFree,Security::{Authorization::*, Cryptography::*,*},Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT};
 const WINDOW:Duration=Duration::from_secs(1);
 const WAIT:Duration=Duration::from_secs(5);
@@ -18,6 +22,11 @@ mod frame;
 use frame::Frame;
 mod route;
 pub use route::{route, Route};
+#[cfg(target_os = "macos")]
+use crate::macos::{private, disk_path};
+#[cfg(target_os = "macos")]
+pub use crate::macos::nonce;
+#[cfg(windows)]
 fn private(path:&Path,dir:bool)->io::Result<()>{
     let file=fs::symlink_metadata(path)?;
     if file.is_dir()!=dir||file.file_attributes()&FILE_ATTRIBUTE_REPARSE_POINT!=0{
@@ -38,6 +47,7 @@ fn private(path:&Path,dir:bool)->io::Result<()>{
     }
     Ok(())
 }
+#[cfg(windows)]
 pub fn nonce()->io::Result<String>{
     let mut raw=[0u8;32];
     // SAFETY: fixed writable buffer, system RNG, no algorithm handle.
@@ -74,6 +84,7 @@ impl std::fmt::Debug for Activation {
         }
     }
 }
+#[cfg(windows)]
 fn disk_path(path:&Path)->bool{
     use std::path::{Component,Prefix};
     let mut parts=path.components();
@@ -114,7 +125,13 @@ impl Owner{
         private(&dir,true).map_err(|_|PRIVATE)?;
         let path=dir.join("owner.lock");
         if path.try_exists().map_err(|_|PRIVATE)?{private(&path,false).map_err(|_|PRIVATE)?}
-        let file=OpenOptions::new().write(true).create(true).truncate(false).open(&path).map_err(|_|PRIVATE)?;
+        let mut open=OpenOptions::new();
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.mode(0o600).custom_flags(libc::O_NOFOLLOW_ANY|libc::O_NONBLOCK);
+        }
+        let file=open.write(true).create(true).truncate(false).open(&path).map_err(|_|PRIVATE)?;
         private(&path,false).map_err(|_|PRIVATE)?;
         let endpoint=dir.join("endpoint");
         let deadline=Instant::now()+WAIT;
@@ -228,7 +245,7 @@ fn receive(s:&mut Frame<'_>,secret:&str,tx:&SyncSender<Activation>,alive:&Atomic
 }
 fn forward(endpoint:&Path,command:&Activation,deadline:Instant)->io::Result<bool>{
     let meta=fs::symlink_metadata(endpoint)?;
-    if meta.file_attributes()&FILE_ATTRIBUTE_REPARSE_POINT!=0||meta.len()>512{return Ok(false)}
+    if crate::storage::linked(&meta)||!meta.is_file()||meta.len()>512{return Ok(false)}
     let data=fs::read_to_string(endpoint)?;
     let parts=data.lines().collect::<Vec<_>>();
     let ["1",port,secret]=parts.as_slice() else{return Ok(false)};

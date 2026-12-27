@@ -14,7 +14,13 @@ pub use files::Verified;
 
 const LATEST: &str = "/repos/tmkanchaveli/Kinno-Desktop/releases/latest";
 const BASE: &str = "https://github.com/tmkanchaveli/Kinno-Desktop/releases/download";
+#[cfg(target_os = "macos")]
+const MAX_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(windows)]
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
+#[cfg(target_os = "macos")]
+const INVALID: &str = "Kinno couldn't verify the Mac release. Try again later.";
+#[cfg(windows)]
 const INVALID: &str = "Kinno couldn't verify the Windows release. Try again later.";
 const DOWNLOAD: &str = "The update download is incomplete or has changed. Try again.";
 const REVIEW: &str = "Installation is unavailable in review mode.";
@@ -42,8 +48,8 @@ impl Ready {
     pub fn review_only(&self) -> bool {
         self.release.fixture.is_some()
     }
-    /// Call on a worker immediately before launch. Retain the returned guard
-    /// until CreateProcess has opened the exact path.
+    /// Recheck the staged file on a worker immediately before handing it
+    /// to the native installer or disk-image opener.
     pub fn verify(&self, alive: &AtomicBool) -> Result<Verified> {
         tasks::check(alive)?;
         if net::isolated() || self.review_only() {
@@ -86,6 +92,15 @@ fn triplet(raw: &str) -> Result<[u32; 3]> {
     }
     Ok(result)
 }
+#[cfg(any(test, target_os = "macos"))]
+fn mac_filename(version: &str, arch: &str) -> String {
+    format!("Kinno-{version}-macOS-{arch}.dmg")
+}
+#[cfg(target_os = "macos")]
+fn filename(version: &str) -> String {
+    mac_filename(version, if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" })
+}
+#[cfg(windows)]
 fn filename(version: &str) -> String {
     format!("Kinno-{version}-Windows-x64-Setup.exe")
 }
@@ -103,6 +118,9 @@ fn parse(bytes: &[u8], current: &str, fixture: Option<u16>) -> Result<Option<Rel
     }
     let name = filename(version);
     let mut matches = latest.assets.into_iter().filter(|a| a.name == name);
+    #[cfg(target_os = "macos")]
+    let Some(asset) = matches.next() else { return Ok(None) };
+    #[cfg(windows)]
     let asset = matches.next().ok_or(INVALID)?;
     if matches.next().is_some()
         || asset.state != "uploaded"
@@ -148,7 +166,7 @@ fn client(seconds: u64) -> ureq::Agent {
             .timeout_connect(Some(Duration::from_secs(6)))
             .timeout_per_read(Some(Duration::from_secs(10)))
             .timeout_global(Some(Duration::from_secs(seconds)))
-            .user_agent("Kinno/Windows")
+            .user_agent(crate::net::USER_AGENT)
             .build(),
     )
 }
@@ -195,8 +213,8 @@ impl Release {
     fn source(&self) -> String {
         if self.trailer {
             format!(
-                "https://github.com/yt-dlp/yt-dlp/releases/download/{}/yt-dlp.exe",
-                self.version
+                "https://github.com/yt-dlp/yt-dlp/releases/download/{}/{}",
+                self.version, TRAILER_ASSET
             )
         } else {
             canonical(&self.version)
@@ -261,6 +279,13 @@ impl Release {
         Err(DOWNLOAD.into())
     }
 }
+#[cfg(windows)]
+const TRAILER_ASSET: &str = "yt-dlp.exe";
+#[cfg(target_os = "macos")]
+const TRAILER_ASSET: &str = "yt-dlp_macos";
+#[cfg(target_os = "macos")]
+const HELPER: &str = "yt-dlp-2026.12.12-macos";
+#[cfg(windows)]
 const HELPER: &str = "yt-dlp-2026.12.12.exe";
 pub fn trailer_cached(root: &Path) -> bool {
     root.join("updates").join(HELPER).is_file()
@@ -274,7 +299,13 @@ pub fn trailer_helper(root: &Path, install: bool, alive: &AtomicBool) -> Result<
     let release = Release {
         trailer: true,
         version: "2026.12.12".into(),
+        #[cfg(target_os = "macos")]
+        size: 37_929_376,
+        #[cfg(target_os = "macos")]
+        digest: "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619".into(),
+        #[cfg(windows)]
         size: 23_676_803,
+        #[cfg(windows)]
         digest: "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6".into(),
         fixture: None,
     };
@@ -289,5 +320,27 @@ pub fn trailer_helper(root: &Path, install: bool, alive: &AtomicBool) -> Result<
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
+#[test]
+fn mac_release_names_distinguish_each_architecture() {
+    for arch in ["arm64", "x86_64"] {
+        assert_eq!(mac_filename("1.2.0", arch), format!("Kinno-1.2.0-macOS-{arch}.dmg"));
+    }
+}
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn only_a_matching_mac_disk_image_is_an_update() {
+    let asset = |name: &str| serde_json::json!({
+        "tag_name":"v2.0.0", "draft":false, "prerelease":false, "assets":[{
+            "name":name, "state":"uploaded","size":1024,"digest":format!("sha256:{}", "d".repeat(64)),
+            "browser_download_url":format!("{BASE}/v2.0.0/{name}")
+        }]
+    }).to_string();
+    let current = filename("2.0.0");
+    let other = mac_filename("2.0.0", if cfg!(target_arch="aarch64") {"x86_64"} else {"arm64"});
+    for name in ["Kinno-2.0.0-Windows-x64-Setup.exe", other.as_str()] {
+        assert!(parse(asset(name).as_bytes(), "1.2.0", None).unwrap().is_none());
+    }
+    assert!(parse(asset(&current).as_bytes(), "1.2.0", None).unwrap().is_some());
+}

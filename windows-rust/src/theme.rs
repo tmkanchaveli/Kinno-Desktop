@@ -1,4 +1,4 @@
-//! Kinno's Windows type, material and focus rules. All coordinates are logical pixels.
+//! Kinno's desktop type, material and focus rules. All coordinates are logical pixels.
 use eframe::egui::{self, *};
 pub const BG:Color32=Color32::from_gray(15);
 pub const PANEL:Color32=Color32::from_gray(35);
@@ -30,6 +30,7 @@ pub fn install(ctx:&Context){
     }
     // Inter does not cover every profile or title. Use the Windows UI
     // families locally, without distributing system fonts with the app.
+    #[cfg(windows)]
     if let Some(root)=std::env::var_os("SystemRoot"){
         let root=std::path::PathBuf::from(root).join("Fonts");
         for (label,files,weight) in [
@@ -48,6 +49,16 @@ pub fn install(ctx:&Context){
                 let heavy=matches!(family,FontFamily::Name(n) if matches!(n.as_ref(),"Kinno Medium"|"Kinno Bold"));
                 if heavy==weight{names.push(label.to_owned())}
             }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    for heavy in [false, true] {
+        let Some(font) = crate::translation::core_text::system_face("Helvetica", 'ა', heavy) else { continue };
+        let label = if heavy { "Mac bold fallback" } else { "Mac fallback" };
+        fonts.font_data.insert(label.into(),font.into());
+        for (family,names) in &mut fonts.families {
+            let bold = matches!(family,FontFamily::Name(n) if matches!(n.as_ref(),"Kinno Medium"|"Kinno Bold"));
+            if bold == heavy { names.push(label.to_owned()) }
         }
     }
     ctx.set_fonts(fonts);

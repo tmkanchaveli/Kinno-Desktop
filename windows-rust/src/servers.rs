@@ -133,7 +133,7 @@ impl Connection{
     fn auth(&self)->Result<(&'static str,String)>{
         fn clean(s:&str)->bool{s.len()<=8192&&s.bytes().all(|c|c.is_ascii_graphic()&&!matches!(c,b'"'|b'\\'|b','))}
         if !clean(&self.device)||!clean(&self.token){return Err(BAD.into())}
-        let mut value=format!(r#"MediaBrowser Client="Kinno", Device="Windows", DeviceId="{}", Version="{}""#,self.device,env!("CARGO_PKG_VERSION"));
+        let mut value=format!(r#"MediaBrowser Client="Kinno", Device="{}", DeviceId="{}", Version="{}""#,crate::SYSTEM_NAME,self.device,env!("CARGO_PKG_VERSION"));
         if !self.token.is_empty(){value.push_str(&format!(", Token=\"{}\"",self.token))}
         Ok((if self.emby(){"X-Emby-Authorization"}else{"Authorization"},value))
     }

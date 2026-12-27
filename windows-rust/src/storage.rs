@@ -1,18 +1,40 @@
-//! Same-user DPAPI, read-only Java import and transactional preview storage.
+//! Per-user protected storage, read-only Java import and transactional preview storage.
 //! No global store, implicit import, registry, account or cache access.
-use std::{collections::BTreeMap, fs::{self,OpenOptions}, path::{Path,PathBuf}, io::{Read,Write}, ptr, sync::atomic::{AtomicU64,Ordering}};
+use std::{collections::BTreeMap, fs::{self,OpenOptions}, path::{Path,PathBuf}, io::{Read,Write}, sync::atomic::{AtomicU64,Ordering}};
 use base64::{Engine as _,engine::general_purpose::STANDARD};
 use sha2::{Sha256,Digest};
+#[cfg(windows)]
 use windows_sys::Win32::{Foundation::LocalFree,Security::Cryptography::{CRYPT_INTEGER_BLOB as Blob, CryptProtectData,CryptUnprotectData,CRYPTPROTECT_UI_FORBIDDEN},Storage::FileSystem::{MoveFileExW,MOVEFILE_REPLACE_EXISTING,MOVEFILE_WRITE_THROUGH}};
 use crate::model::Data;
 use std::{sync::Arc,thread::JoinHandle};
+#[cfg(windows)]
+use std::ptr;
+#[cfg(target_os = "macos")]
+use crate::macos::{move_file, vault::{transform, INVALID}};
+#[cfg(target_os = "macos")]
+pub(crate) use crate::macos::vault::PREFIX;
 pub mod discovery;
+mod background;
+pub use background::Save;
+
+/// Metadata obtained with symlink_metadata must describe the entry itself.
+pub fn linked(info: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        info.file_attributes() & 0x400 != 0
+    }
+    #[cfg(target_os = "macos")]
+    { info.is_symlink() }
+}
 
 pub type Properties=BTreeMap<String,String>;
 pub type Legacy=BTreeMap<String,Properties>;
 pub type Result<T>=std::result::Result<T,String>;
-const PREFIX:&[u8]=b"dpapi:v1:";
+#[cfg(windows)]
+pub(crate) const PREFIX:&[u8]=b"dpapi:v1:";
 const MAX:u64=64*1024*1024;
+#[cfg(windows)]
 const INVALID:&str="This file is damaged or belongs to another Windows account. No changes were made.";
 const READ:&str="Kinno can't read this file right now. Check access or close other apps using it, then try again. No changes were made.";
 const IO:&str="Can't save changes. Check free space and folder permissions, then retry.";
@@ -22,6 +44,7 @@ const FILENAME:&str="kinno.state";
 const ACCOUNTS:&str="kinno.viewers";
 static NEXT:AtomicU64=AtomicU64::new(1);
 
+#[cfg(windows)]
 fn transform(bytes:&[u8],encrypt:bool)->Result<Vec<u8>>{
     let input=Blob{cbData:bytes.len().try_into().map_err(|_|INVALID)?,pbData:bytes.as_ptr().cast_mut()};
     let mut out=Blob::default();
@@ -56,6 +79,7 @@ pub(crate) fn unprotect(bytes:&[u8])->Result<Vec<u8>>{
 }
 pub fn replace(src:&Path,dst:&Path)->Result<()>{move_file(src,dst,true)}
 pub(crate) fn publish_new(src:&Path,dst:&Path)->Result<()>{move_file(src,dst,false)}
+#[cfg(windows)]
 fn move_file(src:&Path,dst:&Path,replace:bool)->Result<()>{
     use std::os::windows::ffi::OsStrExt;
     let wide=|p:&Path|p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
@@ -69,14 +93,24 @@ fn bounded(p:&Path)->Result<Vec<u8>>{
     let meta=p.symlink_metadata().map_err(|_|READ)?;
     if !meta.is_file()||meta.len()>MAX{return Err(INVALID.into())}
     let mut bytes=Vec::new();
-    fs::File::open(p).map_err(|_|READ)?.take(MAX+1).read_to_end(&mut bytes).map_err(|_|READ)?;
+    #[cfg(windows)]
+    let file=fs::File::open(p);
+    #[cfg(target_os = "macos")]
+    let file=crate::macos::open_local(p,false);
+    file.map_err(|_|READ)?.take(MAX+1).read_to_end(&mut bytes).map_err(|_|READ)?;
     if bytes.len() as u64>MAX{return Err(INVALID.into())}
     Ok(bytes)
 }
 fn atomic(path:&Path,contents:&[u8],verify:impl FnOnce(&[u8])->Result<()>)->Result<()>{
     if contents.len() as u64>MAX{return Err("The data file exceeds the safe size limit.".into())}
     let temp=path.with_file_name(format!(".stage-{}-{}-{}",std::process::id(),crate::model::now(),NEXT.fetch_add(1,Ordering::Relaxed)));
-    let mut file=OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|_|IO)?;
+    let mut create=OpenOptions::new();
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        create.mode(0o600).custom_flags(libc::O_NOFOLLOW_ANY);
+    }
+    let mut file=create.write(true).create_new(true).open(&temp).map_err(|_|IO)?;
     let result=(||{
         file.write_all(contents).and_then(|_|file.sync_all()).map_err(|_|IO)?;
         drop(file);
@@ -119,15 +153,27 @@ fn under(root:&Path,locations:&[PathBuf])->Result<PathBuf>{
     if !root.is_absolute(){return Err("Choose an absolute preview folder.".into())}
     let intended=destination(root)?;
     separate(&intended,locations)?;
+    #[cfg(windows)]
     fs::create_dir_all(root).map_err(|_|IO)?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(root).map_err(|_|IO)?;
+    }
     let p=root.canonicalize().map_err(|_|IO)?;
     separate(&p,locations)?;
     if !p.as_os_str().eq_ignore_ascii_case(intended.as_os_str()){return Err(IO.into())}
     Ok(p)
 }
 pub fn checked_root(path:&Path)->Result<PathBuf>{
+    #[cfg(target_os = "macos")]
+    let roots=crate::macos::legacy_locations()?;
+    #[cfg(windows)]
     let roots=["APPDATA","LOCALAPPDATA"].into_iter().filter_map(std::env::var_os).map(PathBuf::from).collect::<Vec<_>>();
-    under(path,&roots)
+    let root=under(path,&roots)?;
+    #[cfg(target_os = "macos")]
+    crate::macos::check_data_directory(&root)?;
+    Ok(root)
 }
 /// The only changes a periodic save may publish. No URLs, headers or UI state.
 pub struct PlaybackSave {
@@ -173,6 +219,7 @@ pub struct Store {
     root: PathBuf,
     data: Arc<Data>,
     pending: Option<JoinHandle<Result<PlaybackSave>>>,
+    writing: Option<JoinHandle<background::Commit>>,
 }
 
 impl Drop for Store {
@@ -205,7 +252,7 @@ impl Store{
             data.device.remove("windows_decoder");
         }
         crate::customization::project(&mut data);
-        data.validate()?;crate::downloads::restore(&root,&mut data)?; Ok(Self{root,data:Arc::new(data),pending:None})
+        data.validate()?;crate::downloads::restore(&root,&mut data)?; Ok(Self{root,data:Arc::new(data),pending:None,writing:None})
     }
     pub fn data(&self)->&Data{&self.data}
     // A future air date can pass while catalog metadata is still cached.
@@ -214,7 +261,7 @@ impl Store{
     pub fn refresh_air_dates(&mut self,at:u64){
         let aired=|ep:&crate::model::Episode|ep.unavailable&&crate::providers::release_time(&ep.released).is_some_and(|ms|ms<=at);
         if !self.data.active().titles.iter().any(|t|t.server.is_none()&&t.episodes.iter().any(aired)){return}
-        for title in &mut Arc::make_mut(&mut self.data).active_mut().titles{
+        for title in &mut self.transient().active_mut().titles{
             if title.server.is_none(){
                 for ep in &mut title.episodes{
                     if aired(ep){ep.unavailable=false}
@@ -225,25 +272,25 @@ impl Store{
     /// A selected Home row is disposable cache. Include it on the next normal
     /// save instead of forcing a synchronous profile write on every tab change.
     pub fn cache_home_row(&mut self,section:crate::tmdb::Section,batch:crate::tmdb::Page){
-        let p=Arc::make_mut(&mut self.data).active_mut();
+        let p=self.transient().active_mut();
         crate::tmdb::apply(p,section,1,batch);
         crate::providers::prune(p);
     }
     pub fn retain_routes<'a>(&mut self,keys:impl Iterator<Item=&'a str>+Clone){
         if !self.data.active().open_titles.iter().map(String::as_str).eq(keys.clone()){
-            Arc::make_mut(&mut self.data).active_mut().open_titles=keys.map(str::to_owned).collect();
+            self.transient().active_mut().open_titles=keys.map(str::to_owned).collect();
         }
     }
     // Pending title links belong to the active view and are replaced by
     // the normal metadata lookup. Never overwrite an existing saved title.
     pub fn link_title(&mut self,title:crate::model::Title){
-        let viewer=Arc::make_mut(&mut self.data).active_mut();
+        let viewer=self.transient().active_mut();
         if !viewer.titles.iter().any(|t|t.key()==title.key()){viewer.add_title(title)}
     }
-    pub fn results(&mut self,hits:Vec<crate::model::Title>){Arc::make_mut(&mut self.data).active_mut().hits=hits}
+    pub fn results(&mut self,hits:Vec<crate::model::Title>){self.transient().active_mut().hits=hits}
     pub fn streams(&mut self,key:String,items:Vec<crate::model::Source>){
         // Signed URLs and proxy headers from a lookup never enter durable preferences.
-        let fetched=&mut Arc::make_mut(&mut self.data).active_mut().fetched;
+        let fetched=&mut self.transient().active_mut().fetched;
         fetched.clear();fetched.insert(key,items);
     }
     pub fn root(&self)->&Path{&self.root}
@@ -264,12 +311,14 @@ impl Store{
 
     /// Never wait on the paint path. Only one checkpoint can be in flight.
     pub fn poll_checkpoint(&mut self) -> Result<bool> {
+        if !self.poll_save() { return Ok(false); }
         if self.pending.as_ref().is_some_and(|task| !task.is_finished()) { return Ok(false); }
         self.finish_checkpoint()?;
         Ok(true)
     }
 
     pub fn finish_checkpoint(&mut self) -> Result<()> {
+        self.finish_save();
         if let Some(task) = self.pending.take() {
             // All persistent edits wait here. Preserve any new transient search,
             // navigation and stream data instead of replacing the UI snapshot.
@@ -281,15 +330,8 @@ impl Store{
 
     pub fn edit<T>(&mut self,change:impl FnOnce(&mut Data)->Result<T>)->Result<T>{
         self.finish_checkpoint()?;
-        let mut next=(*self.data).clone();
-        let result=change(&mut next)?;
-        if next!=*self.data{
-            persist(&self.root,&next)?;
-            if next.active_slot!=self.data.active_slot||next.active().needs_pin()&&!self.data.active().needs_pin(){
-                crate::integrations::actions::suspend_automatic(self.data.active());
-            }
-            self.data=Arc::new(next);
-        }
+        let (next,result)=background::prepare(&self.root,&self.data,change)?;
+        self.publish(next);
         Ok(result)
     }
     pub fn admit(&mut self,admission:crate::service::viewers::Admission)->Result<u8>{
@@ -316,6 +358,7 @@ impl Store{
         self.commit(next)
     }
     pub fn commit(&mut self,ready:Option<PreparedImport>)->Result<usize>{
+        self.finish_checkpoint()?;
         let Some(PreparedImport{root,next,repair,mut media,mut fonts})=ready else{return Ok(self.data.profiles.len())};
         let changed="The preview has changed. Check your copy and try again.";
         if root!=self.root{return Err(changed.into())}
@@ -356,6 +399,13 @@ impl Importer{
         crate::tasks::check(alive)?;
         let dir=source.canonicalize().map_err(|_|"Choose a readable folder with copied legacy preferences.")?;
         if self.root.starts_with(&dir)||dir.starts_with(&self.root){return Err("Import from a separate copy.".into())}
+        #[cfg(target_os = "macos")]
+        for base in crate::macos::legacy_locations()? {
+            if base.join("NuvioFork").canonicalize().is_ok_and(|legacy| dir.starts_with(legacy)) {
+                return Err("Make a separate copy before importing.".into())
+            }
+        }
+        #[cfg(windows)]
         for var in ["APPDATA","LOCALAPPDATA"]{
             if let Some(path)=std::env::var_os(var)
                 && let Ok(real)=PathBuf::from(path).join("NuvioFork").canonicalize()
@@ -373,7 +423,7 @@ impl Importer{
             let decoded=if bytes.starts_with(PREFIX){
                 let text=String::from_utf8(unprotect(&bytes)?).map_err(|_|INVALID)?;
                 text.chars().map(|c|u8::try_from(c as u32).map_err(|_|INVALID)).collect::<std::result::Result<Vec<_>,_>>()?
-            }else if bytes.starts_with(b"dpapi:"){return Err(INVALID.into())}else{bytes};
+            }else if bytes.starts_with(b"dpapi:") || bytes.starts_with(b"keychain:"){return Err(INVALID.into())}else{bytes};
             legacy.insert(name.to_string(),parse_properties(&decoded)?);
         }
         if legacy.is_empty() || !legacy.keys().any(|k|k.starts_with("nuvio_")){return Err("No Kinno settings found in that folder.".into())}
@@ -530,7 +580,7 @@ mod tests{
             let dest=root.path().join(file);
             if file==ACCOUNTS {fs::copy(root.path().join(FILENAME), &dest).unwrap();}
             let before=fs::read(&dest).unwrap();
-            let hold=std::os::windows::fs::OpenOptionsExt::share_mode(OpenOptions::new().read(true),1).open(&dest).unwrap();
+            let hold=crate::test_store::deny_save(&dest);
             store.checkpoint(progress_save(28.)).unwrap();
             assert!(store.finish_checkpoint().is_err());
             assert_eq!(store.data().active().progress["movie:sample|ep"].position_ms,17000);
@@ -569,7 +619,7 @@ mod tests{
         let state=root.join(FILENAME);let before=fs::read(&state).unwrap();
         assert_eq!(store.import(&legacy).unwrap(),2);assert_eq!(fs::read(&state).unwrap(),before);
         assert_eq!(store.data().active().settings["navigation_enabled"],"false");
-        let hold=std::os::windows::fs::OpenOptionsExt::share_mode(OpenOptions::new().read(true),1).open(&state).unwrap();
+        let hold=crate::test_store::deny_save(&state);
         let change=|d:&mut Data|{d.active_mut().settings.insert("navigation_enabled".into(),"true".into());Ok(())};
         assert!(store.edit(change).is_err());assert_eq!(store.data().active().settings["navigation_enabled"],"false");
         drop(hold);
@@ -583,6 +633,7 @@ mod tests{
         assert_eq!(Store::open(&root).unwrap().data().active().settings["navigation_enabled"],"false");
         assert_eq!(store.data().legacy["nuvio_live_tv"]["unknown"],"v1");assert_eq!(fs::read(file).unwrap(),original);
     }
+    #[cfg(windows)]
     #[test]fn busy_store_reopens_without_falling_back_or_claiming_damage(){
         use std::os::windows::fs::OpenOptionsExt;
         let temp=tempdir().unwrap();
@@ -595,6 +646,19 @@ mod tests{
             drop(hold);
             assert!(Store::open(temp.path()).is_ok());
             assert_eq!(fs::read(path).unwrap(),data);
+        }
+    }
+    #[test]
+    fn foreign_vault_and_newer_envelopes_are_never_plaintext_imports() {
+        let tmp=tempdir().unwrap();
+        let input=tmp.path().join("copy");
+        fs::create_dir(&input).unwrap();
+        let mut store=Store::open(&tmp.path().join("store")).unwrap();
+        for bad in ["dpapi:v1:!", "keychain:v1:!", "keychain:v2:anything", "dpapi:v2:anything"] {
+            let path=input.join("nuvio_profiles.properties");
+            fs::write(&path, bad).unwrap();
+            assert_eq!(store.import(&input).err().as_deref(),Some(INVALID));
+            assert_eq!(fs::read_to_string(path).unwrap(),bad);
         }
     }
     #[test]fn unreadable_store_never_replaced(){

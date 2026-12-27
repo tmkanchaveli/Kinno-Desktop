@@ -4,7 +4,7 @@ use crate::model::Source;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
-    path::{Component, Path, Prefix},
+    path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -64,14 +64,22 @@ impl<'a> Reader<'a> {
         }
     }
     pub fn local(path: &Path, alive: &'a AtomicBool) -> Option<Self> {
-        if !alive.load(Ordering::Acquire)
-            || !path.is_absolute()
-            || !matches!(path.components().next(),
-            Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))
-        {
+        if !alive.load(Ordering::Acquire) {
             return None;
         }
-        let file = File::open(path).ok()?;
+        #[cfg(windows)]
+        let file = {
+            use std::path::{Component, Prefix};
+            if !path.is_absolute()
+                || !matches!(path.components().next(), Some(Component::Prefix(p))
+                    if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+            {
+                return None;
+            }
+            File::open(path).ok()?
+        };
+        #[cfg(target_os = "macos")]
+        let file = crate::macos::open_local(path, false).ok()?;
         let meta = file.metadata().ok()?;
         if !meta.is_file() || meta.len() < 16 {
             return None;
@@ -309,10 +317,16 @@ mod tests {
     #[test]
     fn local_read_budget_and_cancellation() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.mkv");
+        let path = dir.path().canonicalize().unwrap().join("test.mkv");
         let file = File::create(&path).unwrap();
         file.set_len(BUDGET * 2).unwrap();
         let token = AtomicBool::new(true);
+        #[cfg(target_os = "macos")]
+        {
+            let alias = path.with_extension("link");
+            std::os::unix::fs::symlink(&path, &alias).unwrap();
+            assert!(Reader::local(&alias, &token).is_none());
+        }
         let mut reader = Reader::local(&path, &token).unwrap();
         assert!(reader.read(0, BUDGET + 1).is_none());
         assert!(reader.read(u64::MAX, 1).is_none());

@@ -112,7 +112,7 @@ fn face(p:&Painter,r:Rect,catalog:bool){
 }
 fn intro(ui:&mut Ui,catalog:bool,profile:&str){
     let header=if catalog{"Catalog collections"}else{"Personal folders"};
-    let desc=if catalog{"Build a Home row that updates from your catalogs.".to_string()}else{format!("Pick titles by hand for {profile} on this PC.")};
+    let desc=if catalog{"Build a Home row that updates from your catalogs.".to_string()}else{format!("Pick titles by hand for {profile} on {}.",kinno_windows::device_text!("this "))};
     let w=ui.available_width()-88.;
     let galley=ui.painter().layout(desc.clone(),body(15.),DIM,w);
     let r=slot(ui,galley.size().y+58.);

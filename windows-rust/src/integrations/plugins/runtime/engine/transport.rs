@@ -163,7 +163,7 @@ impl Network {
                 .max_response_header_size(32 * 1024)
                 .timeout_connect(Some(self.timeout))
                 .timeout_resolve(Some(self.timeout))
-                .user_agent("Kinno/Windows")
+                .user_agent(crate::net::USER_AGENT)
                 .build();
             ureq::Agent::with_parts(
                 config,

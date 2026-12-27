@@ -5,16 +5,18 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
-    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
-use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 const AGE: u64 = 7 * 86400;
 const MAX_FILE: u64 = 1024 * 1024;
 const BUDGET: u64 = 112 * MAX_FILE; // 16 MiB headroom between sweeps
+pub(super) fn cacheable(bytes: &[u8], ttl: u64) -> bool {
+    ttl > 0 && bytes.len() as u64 + 8 <= MAX_FILE
+}
+
 pub(super) struct Cache {
     dir: PathBuf,
     viewer: Sha256,
@@ -22,7 +24,7 @@ pub(super) struct Cache {
 }
 
 fn ordinary(meta: &fs::Metadata) -> bool {
-    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    !kinno_windows::storage::linked(meta)
 }
 
 pub(super) fn lifetime(headers: &ureq::http::HeaderMap) -> u64 {
@@ -112,7 +114,7 @@ impl Cache {
         (age < Duration::from_secs(ttl.min(AGE))).then(|| bytes[8..].to_vec())
     }
     pub fn save(&self, path: &Path, bytes: &[u8], ttl: u64) {
-        if ttl == 0 || bytes.len() as u64 + 8 > MAX_FILE {
+        if !cacheable(bytes, ttl) {
             return;
         }
         if self

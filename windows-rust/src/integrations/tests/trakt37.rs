@@ -75,7 +75,6 @@ fn same_trakt_completion_with_different_runtimes_is_not_a_new_position() {
 
 #[test]
 fn watched_snapshot_reset_persists_and_a_failed_commit_leaves_previous_history() {
-    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
     let generation = Arc::new(AtomicUsize::new(0));
     let stage = generation.clone();
     let mut server = Server::new(move |c| {
@@ -123,11 +122,7 @@ fn watched_snapshot_reset_persists_and_a_failed_commit_leaves_previous_history()
     );
     assert!(&before == store.data().active());
     generation.store(2, Ordering::Release);
-    let blocked = OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(path)
-        .unwrap();
+    let blocked = crate::test_store::deny_save(path);
     assert!(store.edit(|d| refresh(d.active_mut())).is_err());
     assert!(&before == store.data().active());
     drop(blocked);

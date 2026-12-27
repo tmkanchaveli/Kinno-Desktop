@@ -1,5 +1,5 @@
 use eframe::egui::{self,*};
-use kinno_windows::{focus,model::Data,prefs::{Group,Kind,Key},storage::Store,theme::*};
+use kinno_windows::{focus,model::Data,prefs::{Group,Kind,Key},storage::{Save,Store},theme::*};
 use crate::widgets::*;
 mod display;
 use kinno_windows::translation::label as tr;
@@ -14,11 +14,12 @@ pub enum Destination{Display,Account,Profiles,Addons,Import,ClearHistory,OpenFil
 impl Destination{
     fn entries()->&'static [(Self,Group,&'static str,&'static str,&'static str)]{
         use Destination::*;
+        const IMPORT_HELP:&str=if cfg!(windows) { "Read a copy of the previous Windows data" } else { "Read a copy of desktop preferences" };
         &[
             (Display,Group::Quick,"Appearance","Language, cards and title details","app language display appearance hover preview delay poster size width edges corner radius sheen depth animated artwork animation landscape labels clearlogo reset layout order section tabs episode style blur unwatched ratings background"),
             (SkipServices,Group::Playback,"Intro services","Find anime intros or share episode timings","skip intro animeskip anime skip introdb api key client id timestamps opening recap outro contribution"),
             (Account,Group::Services,"Kinno account","Choose a profile, read your library or use Watch Party","login server email password connection disconnect party sign in profiles library"),
-            (Profiles,Group::Services,"Profiles","Switch profiles or add someone on this PC","user switch guest account"),
+            (Profiles,Group::Services,"Profiles",kinno_windows::device_text!("Switch profiles or add someone on this "),"user switch guest account"),
             (Metadata,Group::Metadata,"TMDB access","Connect TMDB for discovery, artwork and episode details","tmdb metadata types movie database api access token key disconnect networks genres trending"),
             (Servers,Group::Services,"Media servers","Connect Jellyfin or Emby and choose libraries","server media jellyfin emby address watch state personal collection"),
             (Scores,Group::Metadata,"MDBList ratings","Set up ratings for featured titles and details","imdb tmdb tomatoes myanimelist metacritic letterboxd score audience ratings mdblist api key"),
@@ -33,16 +34,25 @@ impl Destination{
             (ClearHistory,Group::Home,"Clear search history","Remove recent searches for this profile","privacy searches forget"),
             (Peers,Group::Sources,"Peer playback","Choose whether to show peer sources","p2p torrent torrents peer connections privacy consent stats uploads cache limit location clear size"),
             (Badges,Group::Sources,"Stream badges","Import labels and choose a set for playback","source badges regex rules stream player video show badges in player provider labels"),
-            (OpenFile,Group::Sources,"Open a video","Watch a file from this PC","media library file video disk local"),
+            (OpenFile,Group::Sources,"Open a video",kinno_windows::device_text!("Watch a file from this "),"media library file video disk local"),
             (Downloads,Group::Sources,"Downloads","View transfers and offline files","save download offline"),
             (Activity,Group::Pc,"Discord status","See what’s shared and check the connection","discord status privacy pause rich presence local pc"),
-            (Import,Group::Pc,"Import settings","Read a copy of the previous Windows data","migration restore old import"),
+            (Import,Group::Pc,"Import settings",IMPORT_HELP,"migration restore old import"),
             (About,Group::Pc,"About Kinno","Privacy, licenses and community","about version updates credits license licences attribution policy privacy supporters contributors community notices playback engine"),
         ]
     }
 }
+struct Proposal {
+    key: Key,
+    value: Option<String>,
+    old: Option<String>,
+    target: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Settings{
+    saving:Option<Save<()>>,
+    proposal:Option<Proposal>,
     display:Option<display::Editor>,
     group:Group,query:String,inside:bool,editor:Option<Key>,draft:String,
     previous_rule:Option<String>,reset_style:bool,
@@ -53,7 +63,47 @@ pub struct Settings{
 
 fn id(key:Key)->String{format!("pref-{}",key.spec().id)}
 impl Settings{
+    pub fn saving(&self) -> bool {
+        self.saving.is_some() || self.display.as_ref().is_some_and(display::Editor::saving)
+    }
+    pub fn complete_save(&mut self, data: &Data) {
+        if let Some(display) = &mut self.display { display.complete_save(); }
+        let Some(result) = Save::take(&mut self.saving) else { return };
+        let Some(Proposal { key, value, old, target }) = self.proposal.take() else {
+            match result {
+                Ok(()) => { self.back(); self.notice = "Subtitle style reset".into(); }
+                Err(e) => { self.notice = e; focus::request("style-confirm"); }
+            }
+            return;
+        };
+        if let Err(e) = result {
+            self.failed = Some((key, value, e));
+            focus::request("retry");
+            return;
+        }
+        let prior = self.editor.take().is_some() || self.failed.is_some();
+        self.failed = None;
+        self.draft.clear();
+        self.previous_rule = None;
+        self.notice.clear();
+        if value.is_none() {
+            let v = key.display(key.value(data));
+            self.notice = format!("{} reset to {v}", key.spec().title);
+        }
+        self.undo = if value.is_none() { old.map(|s| (key, s)) } else { None };
+        if self.custom && self.undo.is_some() { focus::request("undo") }
+        else if self.custom && !modified(key, data) { focus::request("changes") }
+        else if prior || value.is_none() || target.as_deref() == Some("setting-search") {
+            focus::request(id(key))
+        }
+    }
+
     pub fn failed_activity_stop(&self)->Option<&str>{
+        if let Some(change) = &self.proposal
+            && change.key == Key::Activity && change.value.as_deref() != Some("true")
+        {
+            return Some("Sharing stopped. Saving your choice…");
+        }
         match &self.failed{
             Some((Key::Activity,value,reason)) if value.as_deref()!=Some("true")=>Some(reason),
             _=>None,
@@ -78,6 +128,7 @@ impl Settings{
     }
     pub fn toolbar(&self)->bool{self.mode()=="settings"&&!self.reset_style}
     pub fn back(&mut self)->bool{
+        if self.saving.is_some() { return true; }
         if let Some(editor)=self.display.as_mut(){
             if !editor.back(){self.display=None;focus::request("setting-Display")}
             return true
@@ -116,11 +167,8 @@ impl Settings{
                 if text_button(ui,"style-keep",rect(r.left(),r.top()+8.,112.,47.),"Cancel",Tone::Neutral){self.back();}
                 reset=text_button(ui,"style-confirm",rect(r.left()+124.,r.top()+8.,148.,47.),"Reset style",Tone::Primary)
             });
-            if reset{
-                match store.edit(kinno_windows::appearance::reset_style){
-                    Ok(())=>{self.back();self.notice="Subtitle style reset".into();}
-                    Err(e)=>{self.notice=e;focus::request("style-confirm")}
-                }
+            if reset && self.saving.is_none() {
+                self.saving = Some(store.save_later(kinno_windows::appearance::reset_style));
             }
             return None
         }
@@ -168,7 +216,7 @@ impl Settings{
             p.rect_filled(cards,13,SECTION);
             p.rect_stroke(cards,13,Stroke::new(1.,HAIRLINE),StrokeKind::Inside);
             p.vline(cards.center().x,y+12.0..=cards.bottom()-12.,Stroke::new(1.,HAIRLINE));
-            let scope=if key.device(){"This PC".into()}else{shorten(&data.active().name,22)};
+            let scope=if key.device(){kinno_windows::device_text!("This ").into()}else{shorten(&data.active().name,22)};
             let saved=if matches!(spec.kind,Kind::Checks(_)|Kind::Providers|Kind::Pattern){"Saved"}else{"Current"};
             for (i,(label,value))in [(format!("{saved}   ·   {scope}"),current),("Default".into(),baseline)].into_iter().enumerate(){
                 let left=cards.left()+16.+i as f32*width*0.5;
@@ -437,7 +485,7 @@ impl Settings{
                 let grouped=!querying&&!self.custom;
                 let mut list=keys.as_slice();
                 while !list.is_empty(){
-                    let group=|key|if self.custom{if Key::device(key){"This PC"}else{"Current profile"}}else if grouped{section(self.group,key)}else{""};
+                    let group=|key|if self.custom{if Key::device(key){kinno_windows::device_text!("This ")}else{"Current profile"}}else if grouped{section(self.group,key)}else{""};
                     let heading=group(list[0]);
                     let n=list.iter().position(|k|group(*k)!=heading).unwrap_or(list.len());
                     if !heading.is_empty(){group_title(ui,heading,wide)}
@@ -473,7 +521,7 @@ impl Settings{
                     }
                 }
                 if !links.is_empty(){
-                    if grouped{group_title(ui,match self.group{Group::Playback=>"Intro skipping",Group::Home=>"Manage",Group::Services=>"Connections",Group::Metadata=>"Connections",Group::Pc=>"About this PC",Group::Sources=>"Manage",_=>"Files"},wide)}
+                    if grouped{group_title(ui,match self.group{Group::Playback=>"Intro skipping",Group::Home=>"Manage",Group::Services=>"Connections",Group::Metadata=>"Connections",Group::Pc=>kinno_windows::device_text!("About this "),Group::Sources=>"Manage",_=>"Files"},wide)}
                     let panel=surface(ui);
                     for (idx,(dest,_,title,help,_)) in links.into_iter().enumerate(){
                         let (title,help)=(tr(title),tr(help));
@@ -493,25 +541,14 @@ impl Settings{
                 }
             });
         }
-        if let Some((key,value))=change{
+        if let Some((key,value))=change && self.saving.is_none(){
             if let Some(text)=&value{
                 if let Err(error)=key.validate(text){self.failed=Some((key,value,error));focus::request("retry");return None}
             }
             let target=focus::anchor();
             let old=key.saved(data).filter(|v|key.validate(v).is_ok()).map(str::to_owned);
-            match store.edit(|d|key.set(d,value.as_deref())){
-                Ok(())=>{
-                    let prior=self.editor.take().is_some()||self.failed.is_some();
-                    self.failed=None;self.draft.clear();self.previous_rule=None;
-                    let v=key.display(key.value(store.data()));
-                    self.notice=if value.is_none(){format!("{} reset to {v}",key.spec().title)}else{String::new()};
-                    self.undo=if value.is_none(){old.map(|s|(key,s))}else{None};
-                    if self.custom&&self.undo.is_some(){focus::request("undo")}
-                    else if self.custom&&!modified(key,store.data()){focus::request("changes")}
-                    else if prior||value.is_none()||target.as_deref()==Some("setting-search"){focus::request(id(key))}
-                }
-                Err(e)=>{self.failed=Some((key,value,e));focus::request("retry")}
-            }
+            self.proposal = Some(Proposal { key, value: value.clone(), old, target });
+            self.saving = Some(store.save_later(move |d| key.set(d, value.as_deref())));
         }
         result
     }
@@ -593,7 +630,7 @@ fn section(group:Group,key:Key)->&'static str{
         Group::Metadata=>match key{PosterScreens=>"Posters",Ratings|HeroRatings=>"Ratings",ScoreImdb|ScoreTmdb|ScoreCritics|ScoreMeta|ScoreTrakt|ScoreLetterboxd|ScoreAudience|ScoreAnime=>"Rating sources",Tmdb|TmdbLanguage=>"Catalog and discovery",MoreSource|TmdbRelated|TmdbCollection|TmdbTrailers=>"Explore",_=>"Title details"},
         Group::Services=>match key{PersonalRating|AnimeIds=>"Watch trackers",_=>"Live TV"},
         Group::Home=>match key{Live|Sports|Grid=>"Navigation",Hero|Upcoming|CatalogType=>"Discovery",History=>"Search",_=>"Continue Watching"},
-        Group::Pc=>if key==Activity{"Privacy"}else if matches!(key,Scale|Contrast|Motion){"Accessibility"}else if matches!(key,Updates|Tray){"Windows"}else{"Startup and sound"},
+        Group::Pc=>if key==Activity{"Privacy"}else if matches!(key,Scale|Contrast|Motion){"Accessibility"}else if matches!(key,Updates|Tray){kinno_windows::SYSTEM_NAME}else{"Startup and sound"},
     }
 }
 fn shown(key:Key,data:&Data)->String{

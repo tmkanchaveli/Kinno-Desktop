@@ -1133,10 +1133,7 @@ fn rating_pages_selection_switch_and_malformed_episodes_keep_prior_review_stale(
 
 #[test]
 fn actual_store_refuses_uncommitted_dispatch_and_reopens_failed_acknowledgement_for_review() {
-    use std::{
-        fs::{self, OpenOptions},
-        os::windows::fs::OpenOptionsExt,
-    };
+    use std::fs;
     let mut s = Server::new(scrobble);
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().join("viewer");
@@ -1155,13 +1152,9 @@ fn actual_store_refuses_uncommitted_dispatch_and_reopens_failed_acknowledgement_
         })
         .unwrap();
     let saved = fs::read(&file).unwrap();
-    assert!(saved.starts_with(b"dpapi:v1:") && !saved.windows(11).any(|b| b == b"unit-access"));
+    assert!(saved.starts_with(crate::storage::PREFIX) && !saved.windows(11).any(|b| b == b"unit-access"));
     let locked = || {
-        OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(&file)
-            .unwrap()
+        crate::test_store::deny_save(&file)
     };
     let lock = locked();
     assert!(

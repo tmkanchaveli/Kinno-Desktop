@@ -150,10 +150,16 @@ def verify(checkpoint):
     return records
 
 
-def upstream(destination, packages):
+def upstream(destination, packages, mac_runtime=None):
     """Attach exact-revision workspace texts when crates exclude their root notices."""
     root = HERE / 'licenses'
     entries = json.loads((root / 'index.json').read_text(encoding='utf-8'))
+    if mac_runtime is not None:
+        # Same AccessKit revision, with the native accessibility adapter.
+        for entry in entries:
+            if 'accesskit_windows' in entry['crates']:
+                entry['crates'].append('accesskit_macos')
+        entries.extend(json.loads((root / 'macos.json').read_text(encoding='utf-8')))
     mpv = {}
     for entry in entries:
         repo, rev = entry['repository'], entry['revision']
@@ -190,13 +196,19 @@ def upstream(destination, packages):
             pkg['upstream_texts'] = texts
     require(set(mpv) == {'mpv-Copyright.txt', 'mpv-LICENSE.GPL.txt', 'mpv-LICENSE.LGPL.txt'},
             'Incomplete mpv notices')
-    write(destination / 'mpv.json', encoded(dict(binary_sha256=MPV, revision=MPV_REVISION, texts=mpv)))
+    if mac_runtime is None:
+        record = dict(binary_sha256=MPV, revision=MPV_REVISION, texts=mpv)
+    else:
+        # A reference notice revision cannot identify a locally supplied Mac build.
+        record = dict(runtime=mac_runtime, notice_revision=MPV_REVISION, texts=mpv,
+                      source_review_pending=True)
+    write(destination / 'mpv.json', encoded(record))
     for pkg in packages:
         if not pkg['texts'] or pkg['name'] == 'epaint_default_fonts':
             require(pkg.get('upstream_texts'), 'Missing upstream notice ' + pkg['name'])
 
 
-def javascript_sources(tar, item, destination):
+def javascript_sources(tar, item, destination, target=TARGET):
     """Check the reviewed wrapper release and preserve notices embedded in C sources."""
     name = item['name']
     subdir, features, checksum = JS_WORKSPACE[name]
@@ -238,7 +250,7 @@ def javascript_sources(tar, item, destination):
             if not path.exists():
                 write(path, content)
             require(sha(path) == ident, 'Changed embedded notice output')
-    binding = 'src/bindings/' + TARGET + '.rs'
+    binding = 'src/bindings/' + target + '.rs'
     sources[prefix + binding] = digest(read(binding))
     sources[prefix + 'build.rs'] = digest(script)
     sources[prefix + 'quickjs.bind.h'] = digest(read('quickjs.bind.h'))
@@ -248,7 +260,7 @@ def javascript_sources(tar, item, destination):
             'Review nested JavaScript notices')
     item['source_notices'] = notices
     item['engine'] = dict(name='QuickJS-NG', version='0.18.0', linkage='static',
-                          target=TARGET, license='MIT', notice=license_file, sources=sources,
+                          target=target, license='MIT', notice=license_file, sources=sources,
                           unicode_license='Unicode-3.0', unicode_notice=prefix + 'quickjs/libunicode-table.h',
                           archive_only_notices={wasi: 'wasm32-unknown-unknown only'})
 
@@ -284,10 +296,13 @@ def javascript_binary(checkpoint, records, executable):
                 and b'\x000.18.0\x00' in image, 'Review embedded JavaScript engine or bootstrap')
 
 
-def notices(checkpoint, destination):
+def notices(checkpoint, destination, *, target=TARGET, mac_runtime=None):
     """Use only locked production packages for this target. Exclude proc macros and build tooling."""
+    require((target == TARGET and mac_runtime is None) or
+            (target in {'aarch64-apple-darwin', 'x86_64-apple-darwin'} and mac_runtime),
+            'Missing or mismatched native notice inventory')
     command = ['cargo', 'tree', '--manifest-path', str(checkpoint / 'Cargo.toml'), '--offline',
-               '--locked', '--target', TARGET, '--edges', 'normal,no-proc-macro',
+               '--locked', '--target', target, '--edges', 'normal,no-proc-macro',
                '--prefix', 'none', '--no-dedupe', '--format', '{p}|{l}|{f}']
     rows = sorted(set(subprocess.check_output(command, encoding='utf-8').splitlines()))
     registry = Path(os.environ['CARGO_HOME']) / 'registry/cache'
@@ -336,7 +351,7 @@ def notices(checkpoint, destination):
             item = dict(name=name, version=version, license=license_id, features=sorted(filter(None, features.split(','))),
                         archive_sha256=checksum, git_revision=revision, texts=licenses)
             if name in JS_WORKSPACE:
-                javascript_sources(tar, item, destination)
+                javascript_sources(tar, item, destination, target)
         if name == 'epaint_default_fonts':
             require(set(fonts) == set(FONT_NOTICES)
                     and all(f['notice'] in licenses for f in fonts.values()), 'Incomplete font notices')
@@ -347,7 +362,7 @@ def notices(checkpoint, destination):
     require(('rquickjs' in declared) == any(p['name'] in JS_WORKSPACE for p in packages)
             and declared.get('rquickjs', '=0.15.0') == '=0.15.0', 'Unexpected JavaScript runtime graph or pin')
     javascript_workspace(packages)
-    upstream(destination, packages)
+    upstream(destination, packages, mac_runtime)
     write(destination / 'crates.json', encoded(packages))
     return [p['name'] for p in packages if not p['texts']], len(packages)
 

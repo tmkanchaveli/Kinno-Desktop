@@ -182,7 +182,7 @@ fn cold_and_warm_duplicate_grants_are_consumed_once_after_protected_save() {
             assert!(
                 fs::read(root.join("kinno.state"))
                     .unwrap()
-                    .starts_with(b"dpapi:v1:")
+                    .starts_with(crate::storage::PREFIX)
             );
             let mut reopened = Store::open(&root).unwrap();
             assert!(

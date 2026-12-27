@@ -2,7 +2,10 @@
 //! No absolute paths from a serialized item enter the filesystem API.
 use super::*;
 use serde_json::Value;
-use std::{io::Seek,os::windows::{fs::OpenOptionsExt,io::AsRawHandle}};
+use std::io::Seek;
+#[cfg(windows)]
+use std::os::windows::{fs::OpenOptionsExt,io::AsRawHandle};
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     SetFileInformationByHandle,FileDispositionInfo,FILE_DISPOSITION_INFO,FILE_GENERIC_READ,
     FILE_GENERIC_WRITE,FILE_SHARE_READ,DELETE,
@@ -20,6 +23,7 @@ struct Staged{path:PathBuf,output:PathBuf,published:bool,size:u64,guard:Option<F
 // Let Windows remove this exact file if the process ends before commit,
 // including termination without Drop. Do not wildcard-clean older folders.
 // FILE_FLAG_DELETE_ON_CLOSE would prevent cancelling this mutable disposition.
+#[cfg(windows)]
 fn discard_on_close(file:&File,discard:bool)->Result<()>{
     let flags=FILE_DISPOSITION_INFO{DeleteFile:discard};
     // SAFETY: this call borrows a private, live DELETE-capable handle. The
@@ -28,6 +32,53 @@ fn discard_on_close(file:&File,discard:bool)->Result<()>{
         (&flags as *const FILE_DISPOSITION_INFO).cast(),std::mem::size_of_val(&flags)as u32)};
     if ok==0{Err(IO.into())}else{Ok(())}
 }
+// On macOS, keep the verified media solely in an unlinked descriptor until
+// publication. The kernel reclaims it even on an abrupt exit. APFS can clone
+// that descriptor without copying the movie again. Other volumes get an
+// exclusive private file and the same no-overwrite rename.
+#[cfg(target_os = "macos")]
+fn publish_anonymous(source: &File, stage: &Path, output: &Path, size: u64) -> Result<File> {
+    use crate::macos::{open_local, remove_owned};
+    use std::ffi::CString;
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawFd};
+    let parent = stage.parent().ok_or(IO)?;
+    let dir = open_local(parent, true).map_err(|_| IO)?;
+    let name = CString::new(stage.file_name().ok_or(IO)?.as_bytes()).map_err(|_| IO)?;
+    // SAFETY: both descriptors and the NUL-terminated leaf live through the
+    // call. fclonefileat creates a new entry and cannot replace an existing one.
+    let cloned = unsafe {
+        libc::fclonefileat(source.as_raw_fd(), dir.as_raw_fd(), name.as_ptr(), 0) == 0
+    };
+    let mut owned = if cloned {
+        open_local(stage, false).map_err(|_| IO)?
+    } else {
+        OpenOptions::new().read(true).write(true).create_new(true)
+            .mode(0o600).custom_flags(libc::O_NOFOLLOW_ANY)
+            .open(stage).map_err(|_| IO)?
+    };
+    let result = (|| -> Result<()> {
+        if !cloned {
+            let mut reader = source;
+            reader.rewind().map_err(|_| IO)?;
+            if std::io::copy(&mut reader, &mut owned).map_err(|_| IO)? != size {
+                return Err(IO.into());
+            }
+        }
+        if owned.metadata().map_err(|_| IO)?.len() != size {
+            return Err(IO.into());
+        }
+        if !cloned {
+            owned.sync_all().map_err(|_| IO)?;
+        }
+        crate::storage::publish_new(stage, output)
+    })();
+    if let Err(error) = result {
+        let _ = remove_owned(stage, &owned, false);
+        return Err(error);
+    }
+    Ok(owned)
+}
+
 pub(crate) struct Batch{
     root:PathBuf,files:Vec<Staged>,dirs:Vec<PathBuf>,committed:bool
 }
@@ -53,10 +104,18 @@ impl Batch{
             let src=&self.files[i];
             let file=src.guard.as_ref().ok_or(IO)?;
             if !self.within(src.path.parent().ok_or(IO)?)||file.metadata().map_err(|_|IO)?.len()!=src.size{return Err(IO.into())}
-            discard_on_close(file,false)?;
-            let src=&mut self.files[i];
-            drop(src.guard.take());
-            crate::storage::publish_new(&src.path,&src.output)?;
+            #[cfg(windows)]
+            {
+                discard_on_close(file,false)?;
+                let src=&mut self.files[i];
+                drop(src.guard.take());
+                crate::storage::publish_new(&src.path,&src.output)?;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let published=publish_anonymous(file,&src.path,&src.output,src.size)?;
+                self.files[i].guard=Some(published);
+            }
             self.files[i].published=true;
         }
         Ok(())
@@ -67,7 +126,17 @@ impl Drop for Batch{
     fn drop(&mut self){
         if self.committed{return}
         for i in (0..self.files.len()).rev(){
-            if let Some(guard)=self.files[i].guard.take(){drop(guard);continue}
+            if let Some(guard)=self.files[i].guard.take(){
+                #[cfg(target_os = "macos")]
+                {
+                    let file=&self.files[i];
+                    if file.published && file.output.parent().is_some_and(|p|self.within(p)){
+                        let _=crate::macos::remove_owned(&file.output,&guard,false);
+                    }
+                }
+                drop(guard);
+                continue
+            }
             let file=&self.files[i];
             let path=if file.published{&file.output}else{&file.path};
             if path.parent().is_some_and(|parent|self.within(parent))&&check(path,false).is_ok(){
@@ -89,10 +158,20 @@ fn copy_stream(input:&Path,output:&Path,alive:&AtomicBool,batch:&mut Batch)->Res
     if size==0{return Err(BAD.into())}
     let mut reader=File::open(input).map_err(|_|BAD)?;
     let stage=output.with_file_name(format!(".copy-{}-{}-{}",std::process::id(),crate::model::now(),SEQUENCE.fetch_add(1,Ordering::Relaxed)));
-    let mut writer=OpenOptions::new().read(true).write(true).create_new(true)
-        .access_mode(FILE_GENERIC_READ|FILE_GENERIC_WRITE|DELETE).share_mode(FILE_SHARE_READ)
-        .open(&stage).map_err(|_|IO)?;
+    let mut options=OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(windows)]
+    options.access_mode(FILE_GENERIC_READ|FILE_GENERIC_WRITE|DELETE).share_mode(FILE_SHARE_READ);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW_ANY);
+    }
+    let mut writer=options.open(&stage).map_err(|_|IO)?;
+    #[cfg(windows)]
     if discard_on_close(&writer,true).is_err(){drop(writer);let _=remove(&stage);return Err(IO.into())}
+    #[cfg(target_os = "macos")]
+    crate::macos::remove_owned(&stage,&writer,false).map_err(|_|IO)?;
     let result:Result<bool>=(||{
         let mut hash=Sha256::new();let mut buf=vec![0u8;512*1024];let mut count=0;
         loop{
@@ -228,6 +307,37 @@ pub(crate) fn import(batch:&mut Batch,source:&Path,data:&mut Data,salt:&str,aliv
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn publish_and_rollback_do_not_replace_other_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let input = root.join("source.mkv");
+        let output = root.join("destination.mkv");
+        fs::write(&input, b"new media").unwrap();
+        let stage = || {
+            let mut batch = Batch::new(&root);
+            copy_stream(&input, &output, &AtomicBool::new(true), &mut batch).unwrap();
+            assert!(!batch.files[0].path.exists());
+            batch
+        };
+        let mut first = stage();
+        let mut other = stage();
+        first.publish().unwrap();
+        assert!(other.publish().is_err());
+        drop(other);
+        assert_eq!(fs::read(&output).unwrap(), b"new media");
+        drop(first);
+        assert!(!output.exists());
+
+        let mut last = stage();
+        last.publish().unwrap();
+        fs::remove_file(&output).unwrap();
+        fs::write(&output, b"unrelated").unwrap();
+        drop(last);
+        assert_eq!(fs::read(&output).unwrap(), b"unrelated");
+    }
+
     #[test]
     fn interruption_removes_only_the_owned_stage(){
         let marker="KINNO_TEST_STAGED_EXIT";

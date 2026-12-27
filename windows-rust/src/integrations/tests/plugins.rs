@@ -48,7 +48,7 @@ fn serve(c: &Call, script: &str) -> Answer {
         active["sha256"] = hash(&json!(script).to_string()).into();
         ok(manifest(
             json!([active,{"id":"disabled","name":"Off","version":"1","filename":"off.js","enabled":false},
-            {"id":"other","name":"Other","version":"1","filename":"other.js","disabledPlatforms":["WINDOWS"]}]),
+            {"id":"other","name":"Other","version":"1","filename":"other.js","disabledPlatforms":[crate::SYSTEM_NAME.to_ascii_uppercase()]}]),
         ))
     } else {
         assert_eq!(c.path, "/sample/scrapers/sample.js");

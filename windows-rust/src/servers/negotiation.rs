@@ -212,7 +212,7 @@ fn profile(direct: bool) -> V {
         json!([{"Type":"Video","Container":"mp4,m4v,mkv,webm,mov",
         "VideoCodec":"h264,hevc,vp8,vp9,av1","AudioCodec":"aac,mp3,ac3,eac3,flac,opus,vorbis"}])
     };
-    json!({"Name":"Kinno Windows","MaxStreamingBitrate":MAX_RATE,"DirectPlayProfiles":modes,
+    json!({"Name":format!("Kinno {}", crate::SYSTEM_NAME),"MaxStreamingBitrate":MAX_RATE,"DirectPlayProfiles":modes,
         "TranscodingProfiles":[{"Type":"Video","Container":"ts","Protocol":"hls","AudioCodec":"aac,mp3,ac3",
             "VideoCodec":"hevc,h264","Context":"Streaming","MaxAudioChannels":"6","MinSegments":1,"BreakOnNonKeyFrames":false}],
         "SubtitleProfiles":subtitles})

@@ -17,7 +17,7 @@ impl Live{
                     let r=slot(ui,59.);
                     if click(ui,"add-feed",rect(r.left(),r.top(),162.,46.),"Add source",Icon::Plus,true,Tone::Primary){change=Change::Open(View::Add)}
                     if !p.feeds.is_empty()&&click(ui,"refresh-live",rect(r.left()+170.,r.top(),127.,46.),"Refresh",Icon::Retry,true,Tone::Neutral){change=Change::Refresh}
-                    if p.feeds.is_empty(){note(ui,"Connect a playlist or TV provider. Programme times use this PC’s time zone.",DIM)}
+                    if p.feeds.is_empty(){note(ui,kinno_windows::device_text!("Connect a playlist or TV provider. Programme times use this ", "’s time zone."),DIM)}
                     for (n,feed) in p.feeds.iter().enumerate(){
                         let wide=ui.available_width()>610.;
                         let r=slot(ui,if wide{78.}else{130.});
@@ -40,7 +40,7 @@ impl Live{
                         p.feeds.get(i).map_or("Source".to_owned(),|f|format!("Remove {} from this profile?",f.name))
                     }else{format!("Clear the channel history for {}?",p.name)};
                     caption(ui,&focus);
-                    note(ui,if self.view==View::Clear{"Your favourite channels will stay saved."}else{"This disconnects the source on this PC. Your account with the provider stays active."},DIM);
+                    note(ui,if self.view==View::Clear{"Your favourite channels will stay saved."}else{kinno_windows::device_text!("This disconnects the source on this ", ". Your account with the provider stays active.")},DIM);
                     let r=slot(ui,59.);
                     if text_button(ui,"keep",rect(r.left(),r.top(),116.,46.),"Keep",Tone::Neutral){change=Change::Back}
                     let clear=self.view==View::Clear;
@@ -50,7 +50,7 @@ impl Live{
                 }
                 View::Add=>{
                     for (i,(kind,help)) in [
-                        (Kind::Playlist,"Web address from your provider"),(Kind::File,"Copy the channel list from this PC"),
+                        (Kind::Playlist,"Web address from your provider"),(Kind::File,kinno_windows::device_text!("Copy the channel list from this ")),
                         (Kind::Xtream,"Server address, username and password"),(Kind::Stalker,"Portal address and MAC address"),
                         (Kind::Xml,"Programme schedule for existing channels")
                     ].into_iter().enumerate(){

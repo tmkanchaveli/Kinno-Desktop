@@ -1,7 +1,10 @@
-//! nuvio_engine.dll 0.1.6, API 3, Windows x64 only. See the static
+//! Native engine 0.1.6, API 3, 64-bit desktop. See the static
 //! @FieldOrder, byte-array extents and export inventory in PLAYBACK.md.
 //! The Java binding is a read-only declaration reference at development time.
 use super::{Profile, Result, Settings};
+#[cfg(target_os = "macos")]
+use libloading::os::unix::Library;
+#[cfg(windows)]
 use libloading::os::windows::Library;
 use std::{
     ffi::{c_char, c_void},
@@ -133,7 +136,7 @@ pub(super) struct Progress {
     demand: [u64; 5],
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(
         size_of::<Config>() == 88
@@ -181,7 +184,7 @@ macro_rules! bind {
             _library:Library
         }
         impl Api {
-            // SAFETY: caller has locked and verified the exact x64 image.
+            // SAFETY: caller has verified the platform image.
             pub(super) unsafe fn bind(library:Library)->Result<Self>{
                 Ok(Self{
                     $($name:unsafe{*library.get(concat!("nuvio_engine_",stringify!($name),"\0").as_bytes()).map_err(|_|INVALID)?},)*

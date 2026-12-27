@@ -183,10 +183,10 @@ pub(super) fn parse(url: &Url, bytes: &[u8]) -> Result<Repository> {
         let platforms = labels(e.supported_platforms)?;
         let disabled_platforms = labels(e.disabled_platforms)?;
         let matches = |s: &String| {
-            matches!(
-                s.to_ascii_lowercase().as_str(),
-                "windows" | "desktop" | "jvm"
-            )
+            let name = s.to_ascii_lowercase();
+            matches!(name.as_str(), "desktop" | "jvm")
+                || name.eq_ignore_ascii_case(crate::SYSTEM_NAME)
+                || (cfg!(target_os = "macos") && matches!(name.as_str(), "mac" | "darwin" | "osx"))
         };
         let compatible = (platforms.is_empty() || platforms.iter().any(matches))
             && !disabled_platforms.iter().any(matches);

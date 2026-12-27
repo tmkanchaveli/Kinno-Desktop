@@ -83,7 +83,7 @@ impl Browse{
         let open=self.finding_release;
         if !choices.is_empty()||open{
             let clicked=click(ui,"source-find",rect(b.w-pad-94.,17.,44.,44.),if open{"Clear filter"}else{"Find by quality, provider or language"},if open{Icon::Close}else{Icon::Search},false,if open{Tone::Selected}else{Tone::Neutral});
-            let key=ui.input_mut(|i|i.consume_key(Modifiers::CTRL,egui::Key::F));
+            let key=ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,egui::Key::F));
             if key||clicked{
                 self.finding_release=key||!open;
                 if !self.finding_release{self.release_filter.clear()}
@@ -471,7 +471,7 @@ fn release_custom_labels_and_language_are_preserved(){
     assert_eq!(display.labels,["4K","Special"]);
     assert_eq!(display.facts,[(Badge::Range,"Dolby Vision".to_owned())]);
     assert_eq!(display.info,"7.1 GB · ქართული · 日本語 · GB");
-    let file=Source{name:"On this PC".into(),filename:"ფილმი.2024.4K.mkv".into(),..Default::default()};
+    let file=Source{name:kinno_windows::device_text!("On this ").into(),filename:"ფილმი.2024.4K.mkv".into(),..Default::default()};
     assert_eq!(Release::new(&file,&[]).info,file.filename);
 }
 

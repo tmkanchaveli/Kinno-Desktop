@@ -7,7 +7,7 @@ use kinno_windows::{
         Style, Surface,
     },
     focus,
-    storage::Store,
+    storage::{Save, Store},
     theme::*,
     translation::label as tr,
 };
@@ -74,6 +74,7 @@ pub(super) struct Editor {
     page: Page,
     confirm: bool,
     error: String,
+    saving: Option<Save<Option<&'static str>>>,
 }
 
 fn link(ui: &mut Ui, next: &mut Option<Page>, page: Page, subtitle: &str, icon: Icon) {
@@ -190,6 +191,7 @@ fn sample(ui: &mut Ui, art: &mut Art, style: Style, depth: Depth) {
 }
 impl Editor {
     pub(super) fn back(&mut self) -> bool {
+        if self.saving.is_some() { return true; }
         self.error.clear();
         if self.confirm {
             self.confirm = false;
@@ -301,7 +303,7 @@ impl Editor {
                             .find(|x| x.0 == c::language(data))
                             .unwrap()
                             .1;
-                        caption(ui, tr("This PC"));
+                        caption(ui, tr(kinno_windows::device_text!("This ")));
                         link(
                             ui,
                             &mut next,
@@ -355,7 +357,7 @@ impl Editor {
                         note(
                             ui,
                             tr(
-                                "Applies to everyone on this PC. Untranslated text stays in English.",
+                                kinno_windows::device_text!("Applies to everyone on this ", ". Untranslated text stays in English."),
                             ),
                             DIM,
                         );
@@ -750,9 +752,21 @@ impl Editor {
                 Page::Menu => "display-language".into(),
             })
         }
-        if let Some(delta) = change {
-            match store.edit(|data| c::apply(data, delta)) {
-                Ok(()) => {
+        if let Some(delta) = change && self.saving.is_none() {
+            self.saving = Some(store.save_later(move |data| {
+                c::apply(data, delta)?;
+                Ok(target)
+            }));
+        }
+        false
+    }
+
+    pub(super) fn saving(&self) -> bool { self.saving.is_some() }
+
+    pub(super) fn complete_save(&mut self) {
+        if let Some(result) = Save::take(&mut self.saving) {
+            match result {
+                Ok(target) => {
                     let retry = !self.error.is_empty();
                     self.error.clear();
                     if self.confirm {
@@ -769,6 +783,5 @@ impl Editor {
                 }
             }
         }
-        false
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "kinno-windows"
-version = "1.2.0"
+version = "1.3.0"
 publish = false
 edition = "2024"
 rust-version = "1.95"
@@ -23,15 +23,33 @@ sha2 = "0.10"
 subtle = "2.6"
 ring = "=0.17.14"
 libloading = "0.8"
-windows = { version = "=0.61.3", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_Foundation", "Win32_Graphics_DirectWrite"] }
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_SystemInformation", "Win32_Networking_WinHttp", "Win32_Foundation", "Win32_Security_Cryptography", "Win32_Security_Authorization", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_Graphics_OpenGL", "Win32_UI_WindowsAndMessaging", "Win32_System_Time", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_System_IO", "Win32_System_Pipes"] }
 url = "2"
 ureq = { version = "3", features = ["json"] }
 quick-xml = "0.39"
 flate2 = "1"
 regex = "1"
 time = { version = "0.3.55", features = ["parsing", "formatting", "macros"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.61.3", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_Foundation", "Win32_Graphics_DirectWrite"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_SystemInformation", "Win32_Networking_WinHttp", "Win32_Foundation", "Win32_Security_Cryptography", "Win32_Security_Authorization", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_Graphics_OpenGL", "Win32_UI_WindowsAndMessaging", "Win32_System_Time", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_System_IO", "Win32_System_Pipes"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+security-framework = "3"
+core-foundation = "0.10"
+zeroize = "1"
+encoding_rs = "0.8"
+unicode-normalization = "0.1"
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL", "NSLocale", "NSAppleEventDescriptor", "NSAppleEventManager", "objc2-core-services"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSAlert", "NSAccessibility", "NSWorkspace", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Exercise the Mac transport against loopback fixtures on Windows.
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 
 [dev-dependencies]
 tempfile = "3"

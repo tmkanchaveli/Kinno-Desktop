@@ -1,12 +1,16 @@
 use super::*;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
+use std::{io::{Read, Write}, thread};
+#[cfg(target_os = "macos")]
+use std::os::unix::net::UnixStream as File;
+#[cfg(windows)]
 use std::{
     fs::{File, OpenOptions},
-    io::{Read, Write},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
-    ptr, thread,
+    ptr,
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Storage::FileSystem::SECURITY_ANONYMOUS,
     System::Pipes::{PIPE_NOWAIT, PeekNamedPipe, SetNamedPipeHandleState},
@@ -27,6 +31,9 @@ impl Destination {
         if cfg!(test) || net::isolated() {
             return match suffix {
                 Some(s) if valid_suffix(s) => {
+                    #[cfg(target_os = "macos")]
+                    return Self::Fixture(std::env::temp_dir().join(format!("KinnoReviewDiscord-{s}")).to_string_lossy().into_owned());
+                    #[cfg(windows)]
                     Self::Fixture(format!(r"\\.\pipe\KinnoReviewDiscord-{s}"))
                 }
                 _ => Self::Blocked,
@@ -41,6 +48,9 @@ impl Destination {
     pub(super) fn path(&self, number: u8) -> Option<String> {
         match self {
             Self::Desktop if number <= 9 && !cfg!(test) && !net::isolated() => {
+                #[cfg(target_os = "macos")]
+                return Some(std::env::temp_dir().join(format!("discord-ipc-{number}")).to_str()?.to_owned());
+                #[cfg(windows)]
                 Some(format!(r"\\.\pipe\discord-ipc-{number}"))
             }
             Self::Fixture(name) if number == 0 && (cfg!(test) || net::isolated()) => {
@@ -89,6 +99,22 @@ impl Pipe {
         for i in 0..10 {
             limit.check()?;
             let path = target.path(i)?;
+            #[cfg(target_os = "macos")]
+            {
+                use std::os::unix::fs::FileTypeExt;
+                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket() && crate::macos::owned(&m))
+                    && let Ok(handle) = File::connect(&path)
+                {
+                    use std::os::fd::AsRawFd;
+                    let (mut uid, mut gid) = (0,0);
+                    // SAFETY: the connected socket and both writable IDs are live.
+                    if unsafe { libc::getpeereid(handle.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid() } {
+                        file = Some(handle);
+                        break;
+                    }
+                }
+            }
+            #[cfg(windows)]
             if let Ok(handle) = OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -108,6 +134,12 @@ impl Pipe {
 
     // PIPE_NOWAIT is deliberate. The worker never issues a synchronous
     // blocking read or write and owns this file exclusively until close.
+    #[cfg(target_os = "macos")]
+    pub(super) fn from_file(file: File) -> Option<Self> {
+        file.set_nonblocking(true).ok()?;
+        Some(Self { file, sent: false, outstanding: None })
+    }
+    #[cfg(windows)]
     pub(super) fn from_file(file: File) -> Option<Self> {
         // SAFETY: this handle is live for the entire call. Only the mode
         // input is provided, with both optional settings intentionally null.
@@ -120,6 +152,17 @@ impl Pipe {
             outstanding: None,
         })
     }
+    #[cfg(target_os = "macos")]
+    fn available(&self) -> Option<usize> {
+        use std::os::fd::AsRawFd;
+        let mut buf = [0u8; 4096];
+        // SAFETY: MSG_PEEK never consumes the frame and the socket is nonblocking.
+        let n = unsafe { libc::recv(self.file.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), libc::MSG_PEEK) };
+        if n > 0 { Some(n as usize) }
+        else if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock { Some(0) }
+        else { None }
+    }
+    #[cfg(windows)]
     fn available(&self) -> Option<usize> {
         let mut count = 0u32;
         // SAFETY: no byte buffer is supplied. The OS writes the current
@@ -175,7 +218,12 @@ impl Pipe {
         let mut offset = 0;
         while offset < bytes.len() {
             limit.check()?;
-            let n = self.file.write(&bytes[offset..]).ok()?;
+            let n = match self.file.write(&bytes[offset..]) {
+                Ok(n) => n,
+                #[cfg(target_os = "macos")]
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => 0,
+                Err(_) => return None,
+            };
             if n == 0 {
                 thread::sleep(STEP)
             }
@@ -266,5 +314,5 @@ fn nonce() -> Option<String> {
         &hex[20..]
     ))
 }
-#[cfg(test)]
+#[cfg(all(test,windows))]
 mod contract;

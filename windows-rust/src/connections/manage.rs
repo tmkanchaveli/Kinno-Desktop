@@ -175,7 +175,7 @@ impl Manage{
                     }
                     if !inherited&&p.identity.remote_index.is_some()&&p.admitted&&p.account.is_some(){
                         let r=slot(ui,82.);
-                        if row(ui,"account-addons",r,"Account add-ons","Choose providers for this PC",Some(Icon::Profile),None).clicked(){
+                        if row(ui,"account-addons",r,"Account add-ons",kinno_windows::device_text!("Choose providers for this "),Some(Icon::Profile),None).clicked(){
                             self.from_account.load(ui,pool,d);self.mode=Mode::Account;
                         }
                     }
@@ -223,7 +223,7 @@ impl Manage{
                     if let Some(a)=&self.preview{
                         caption(ui,&format!("{}   {}",a.display(),a.version));
                         note(ui,&summary(a),FG);
-                        if self.from_account.active(){note(ui,"This adds the provider to this PC only. It can receive your searches and playback requests.",DIM)}
+                        if self.from_account.active(){note(ui,kinno_windows::device_text!("This adds the provider to this ", " only. It can receive your searches and playback requests."),DIM)}
                         if a.needs_setup{note(ui,"This add-on needs configuration. Return and paste the configured address.",DIM)}
                         else{
                             let r=slot(ui,62.);

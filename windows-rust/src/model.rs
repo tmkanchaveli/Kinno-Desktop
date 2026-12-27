@@ -20,7 +20,7 @@ pub struct Source{
 impl Source{
     pub fn file(path:&std::path::Path)->Self{
         let uri=path.to_string_lossy().to_string();
-        Self{uri,name:"On this PC".into(),detail:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),provider:"local".into(),..Default::default()}
+        Self{uri,name:crate::device_text!("On this ").into(),detail:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),provider:"local".into(),..Default::default()}
     }
     pub fn available(&self)->bool{
         if self.server.is_some(){return true}

@@ -79,7 +79,7 @@ impl Identity{
         Ok(bool::from(digest.as_bytes().ct_eq(old.digest.as_bytes())))
     }
     fn remember(&mut self,pin:&str)->Result<()>{
-        let salt=crate::instance::nonce().map_err(|_|"Windows couldn't create the profile lock.")?;
+        let salt=crate::instance::nonce().map_err(|_|if cfg!(windows) { "Windows couldn't create the profile lock." } else { "Kinno couldn't create the profile lock." })?;
         let mut result=vec![0;32];
         pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256,ITERATIONS,salt.as_bytes(),pin.as_bytes(),&mut result);
         self.salt=salt;self.verifier=result;self.legacy=None;Ok(())

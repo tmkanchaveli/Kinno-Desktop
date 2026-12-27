@@ -1,5 +1,5 @@
 //! Local tracker connections. The entire Tracking value belongs in a single
-//! DPAPI-protected Profile. No credentials, responses or pending writes belong
+//! account-protected Profile. No credentials, responses or pending writes belong
 //! in diagnostics, export, inherited add-ons or Kinno account sync.
 use crate::{
     model::{Episode, Profile, Progress, Title, now},
@@ -157,6 +157,9 @@ struct Account {
     // operation into implicit list authorization or duplicate a full snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trakt_history: Option<ArcSnapshot>,
+    // A once-complete cache can become ambiguous after a local catalog edit.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    trakt_retry: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     trakt_imports: BTreeMap<String, [u64; 4]>,
     changes: VecDeque<Change>,
@@ -641,6 +644,7 @@ impl Reply {
                     account.retry_ms = self.retry_ms;
                     if let Some(snapshot) = snapshot {
                         account.trakt_history = None;
+                        account.trakt_retry = false;
                         account.snapshot = Some(ArcSnapshot(Arc::new(snapshot)));
                         // A single-list reveal only replaces that destination.
                         if let Some(key) = self.revealed_list {
@@ -883,7 +887,7 @@ fn project_feed(
     let listed: std::collections::BTreeSet<_> =
         feed.lists.iter().flat_map(|l| l.titles.iter()).collect();
     let mut relevant = 0;
-    let targets = {
+    let mut targets = {
         let index = aliases(p);
         let mut targets = Vec::new();
         for title in &feed.titles {
@@ -928,27 +932,36 @@ fn project_feed(
         }
         targets
     };
-    let skipped = relevant - targets.len();
-    if targets.is_empty() && skipped > 0 {
-        return Err("No progress was imported. Check the title and episode matches.".into());
-    }
-    // A second record for the same local title would otherwise be resolved
-    // by feed order. Reject any ambiguity before mutating this viewer.
+    // Check every destination before applying even a reset. If two records
+    // claim the same title, hold both regardless of their order in the feed.
     let mut matched = std::collections::BTreeSet::new();
+    let mut blocked = std::collections::BTreeSet::new();
     for i in targets.iter().flat_map(|(_, a, b)| a.iter().chain(b)) {
         if !matched.insert(i) {
-            return Err(INVALID.into());
+            blocked.insert(*i);
+            continue;
         }
         if progress {
             let mut coordinates = std::collections::BTreeSet::new();
+            let mut videos = std::collections::BTreeSet::new();
             if p.titles[*i]
                 .episodes
                 .iter()
-                .any(|ep| !coordinates.insert((ep.season, ep.number)))
+                .any(|ep| !coordinates.insert((ep.season, ep.number)) || !videos.insert(&ep.id))
             {
-                return Err(INVALID.into());
+                blocked.insert(*i);
             }
         }
+    }
+    if !blocked.is_empty() {
+        if !report_skips {
+            return Err(INVALID.into());
+        }
+        targets.retain(|(_, a, b)| !a.iter().chain(b).any(|i| blocked.contains(i)));
+    }
+    let skipped = relevant - targets.len();
+    if targets.is_empty() && skipped > 0 {
+        return Err("No progress was imported. Check the title and episode matches.".into());
     }
     for (title, target, linked) in targets {
         let k = target.map_or_else(|| title.key(), |i| p.titles[i].key());
@@ -1003,16 +1016,24 @@ fn project_feed(
                     format!("{id}:{}:{}", ep.season, ep.number)
                 };
                 let keys = [format!("{prefix}{}", ep.id), format!("{prefix}{suffix}")];
-                if keys.iter().any(|key| {
-                    p.pending.contains(key)
-                        || p.conflicts.contains_key(key)
-                        || p.progress
-                            .get(key)
-                            .is_some_and(|v| v.updated_ms >= value.updated_ms)
-                }) {
+                if keys
+                    .iter()
+                    .any(|key| p.pending.contains(key) || p.conflicts.contains_key(key))
+                {
                     continue;
                 }
-                alias = keys.into_iter().find(|key| p.progress.contains_key(key));
+                // Let the usual timestamp and conflict checks run on the sole
+                // owner. Never pick a winner between different storage keys.
+                let mut owners = keys.into_iter().filter(|key| p.progress.contains_key(key));
+                alias = owners.next();
+                if alias.is_some()
+                    && (owners.next().is_some()
+                        || p.progress.contains_key(&remote)
+                        || p.pending.contains(&remote)
+                        || p.conflicts.contains_key(&remote))
+                {
+                    continue;
+                }
             }
             let local = t
                 .episodes
@@ -1020,11 +1041,7 @@ fn project_feed(
                 .find(|e| e.season == ep.season && e.number == ep.number);
             // If progress already belongs to the TMDB video, preserve its
             // storage key instead of creating a second History row.
-            let key = if let Some(existing) = alias.filter(|_| {
-                !p.progress.contains_key(&remote)
-                    && !p.pending.contains(&remote)
-                    && !p.conflicts.contains_key(&remote)
-            }) {
+            let key = if let Some(existing) = alias {
                 existing
             } else if let Some(e) = local {
                 t.episode_key(e)
@@ -1060,12 +1077,17 @@ fn project_feed(
         for (key, value) in updates {
             // Two services can record the very same watch at different
             // runtimes. Keep the local duration, including on a cached read.
+            let pending = p.pending.contains(&key);
             if feed.trakt.is_some()
-                && !p.pending.contains(&key)
-                && p.replica.external.contains(&key)
-                && p.progress
-                    .get(&key)
-                    .is_some_and(|local| trakt::same_watch_different_runtime(local, &value))
+                && p.progress.get(&key).is_some_and(|local| {
+                    if pending {
+                        // Preserve the local edit and its pending sync to Kinno.
+                        trakt::confirms_played_end(local, &value)
+                    } else {
+                        p.replica.external.contains(&key)
+                            && trakt::same_watch_different_runtime(local, &value)
+                    }
+                })
             {
                 // Older builds recorded this exact incoming endpoint for
                 // review. Never dismiss a different conflict or a local edit.

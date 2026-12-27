@@ -2,19 +2,26 @@
 use super::{
     Candidate, Result, Settings, Stats,
     abi::{Aggregate, Api, Config, Event, FAILED, Handle, INVALID, Prepare, Progress, Torrent},
-    cache::{Lease, pin_local},
+    cache::Lease,
     session::{Engine, Notice},
 };
+#[cfg(target_os = "macos")]
+use libloading::os::unix::Library;
+#[cfg(windows)]
 use libloading::os::windows::Library;
+#[cfg(windows)]
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{CString, c_char},
-    fs::{File, OpenOptions},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
-    path::{Path, PathBuf},
+    path::Path,
     ptr,
     sync::atomic::{AtomicBool, Ordering},
 };
+#[cfg(windows)]
+use std::{fs::{File, OpenOptions}, os::windows::fs::{MetadataExt, OpenOptionsExt}, path::PathBuf};
+#[cfg(windows)]
+use super::cache::pin_local;
+#[cfg(windows)]
 use windows_sys::Win32::{
     Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
@@ -22,8 +29,11 @@ use windows_sys::Win32::{
     System::LibraryLoader::{GetModuleHandleW, LOAD_LIBRARY_SEARCH_SYSTEM32},
 };
 
+#[cfg(windows)]
 const DLL: &str = "nuvio_engine.dll";
+#[cfg(windows)]
 const SIZE: u64 = 11_726_336;
+#[cfg(windows)]
 const SHA: &str = "84a149c16bea5ac376a7468c61c7bb2d5f3d8fc8e1b74a7980af2edd8f426743";
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) struct Claim;
@@ -41,11 +51,13 @@ impl Drop for Claim {
     }
 }
 
+#[cfg(windows)]
 struct Image {
     path: PathBuf,
     _file: File,
     _pins: Vec<File>,
 }
+#[cfg(windows)]
 impl Image {
     fn adjacent() -> Result<Self> {
         let exe = std::env::current_exe().map_err(|_| INVALID)?;
@@ -101,6 +113,28 @@ impl Image {
         }
         Ok(api)
     }
+}
+
+#[cfg(target_os = "macos")]
+struct Image(crate::macos::libraries::Image);
+#[cfg(target_os = "macos")]
+impl Image {
+    fn adjacent() -> Result<Self> {
+        crate::macos::libraries::Image::verified("libnuvio_engine.dylib").map(Self)
+    }
+    fn load(self) -> Result<Api> {
+        let library: Library = self.0.load()?;
+        // SAFETY: the bundle preflight verifies the universal API 3 image.
+        let api = unsafe { Api::bind(library)? };
+        if unsafe { (api.api_version)() } != 3 { return Err(INVALID.into()) }
+        Ok(api)
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn check_abi() -> Result<()> {
+    // Bind every symbol and read the version, without creating a network session.
+    Image::adjacent()?.load().map(drop)
 }
 
 /// Optional diagnostic on a worker. No loader, engine, app data or network.
@@ -309,6 +343,7 @@ mod tests {
         assert!(text("x\0y").is_err());
     }
     #[test]
+    #[cfg(windows)]
     fn absent_truncated_and_wrong_digest_rejected_without_loading() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();

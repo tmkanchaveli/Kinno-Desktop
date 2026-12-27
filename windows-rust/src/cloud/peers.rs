@@ -138,14 +138,14 @@ impl Peers{
                         self.change(Screen::Reset,"peer-cancel")
                     }
                     if let Some(report)=&self.report{
-                        note(ui,if report.engine{"The peer playback component passed its file check."}else{"The optional playback component is unavailable. You can review peer sources, but they cannot play on this PC."},DIM)
+                        note(ui,if report.engine{"The peer playback component passed its file check."}else{kinno_windows::device_text!("The optional playback component is unavailable. You can review peer sources, but they cannot play on this ", ".")},DIM)
                     }
                 }
                 Screen::Location=>{
                     note(ui,"Kinno keeps temporary video files in a separate folder for each profile. Clearing this folder in Settings leaves your downloads intact.",FG);
                     match &scope{
                         Ok(Some(owner))=>{
-                            caption(ui,"Folder on this PC");
+                            caption(ui,kinno_windows::device_text!("Folder on this "));
                             let file=store.root().join(owner.folder()).join("cache");
                             let raw=file.to_string_lossy();
                             let path=raw.strip_prefix(r"\\?\").unwrap_or(&raw);
@@ -182,7 +182,7 @@ impl Peers{
                 action=>{
                     let (text,label)=match action{
                         Screen::Enable=>("When you play a peer source, other peers can see your IP address. Choose only content you have permission to use. Kinno will ask before each connection.","Show sources"),
-                        Screen::Share=>("Other peers can download parts of the video from this PC. This uses your connection and can increase data charges. You still need to approve each stream.","Allow uploads"),
+                        Screen::Share=>(kinno_windows::device_text!("Other peers can download parts of the video from this ", ". This uses your connection and can increase data charges. You still need to approve each stream."),"Allow uploads"),
                         Screen::Clear=>("This clears idle peer data for this profile only. Your offline downloads, saved progress and other profiles stay in place.","Clear cache"),
                         _=>("Hide peer sources, turn off uploads, restore connection and cache defaults and show statistics. Cached files stay in place.","Reset settings"),
                     };

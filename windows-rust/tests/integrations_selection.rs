@@ -246,10 +246,7 @@ fn manual_next_ignores_hidden_lists_and_limits_group_only_fallback_to_manual_mod
 
 #[test]
 fn release_reuse_is_opt_in_at_play_time_and_survives_locked_round_trip() {
-    use std::{
-        fs::{self, OpenOptions},
-        os::windows::fs::OpenOptionsExt,
-    };
+    use std::fs;
     let folder = tempfile::tempdir().unwrap();
     let mut store = Store::open(folder.path()).unwrap();
     let t = title();
@@ -291,11 +288,7 @@ fn release_reuse_is_opt_in_at_play_time_and_survives_locked_round_trip() {
     let state = folder.path().join("kinno.state");
     let original = fs::read(&state).unwrap();
     assert!(!String::from_utf8_lossy(&original).contains("Feature."));
-    let lock = OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(&state)
-        .unwrap();
+    let lock = test_store::deny_save(&state);
     store
         .edit(|d| {
             assert!(!selection::remember(d.active_mut(), &t, &chosen));
@@ -578,3 +571,6 @@ fn draft_and_effective_regex_share_the_same_nonempty_policy() {
     assert!(selection::wants_auto(&d, &title()));
     assert_eq!(order(&d, &rows, None), [0]);
 }
+
+#[path = "support/deny_save.rs"]
+mod test_store;

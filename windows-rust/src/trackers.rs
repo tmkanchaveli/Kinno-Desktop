@@ -298,7 +298,7 @@ impl Setup{
             return
         }
         self.switch_method(ui,p);
-        note(ui,"Kinno saves access for this Windows user. You can choose what to sync after connecting.",DIM);
+        note(ui,if cfg!(windows) { "Kinno saves access for this Windows user. You can choose what to sync after connecting." } else { "Kinno saves access for this Mac user. You can choose what to sync after connecting." },DIM);
         let tracking=&d.active().tracking;
         if !tracking.connected(p)&&(tracking.name(p).is_some()||tracking.snapshot(p).is_some()){
             let r=slot(ui,55.);
@@ -326,7 +326,7 @@ impl Setup{
         let profile=store.data().active();
         let account=profile.tracking.name(p).unwrap_or("Connected");
         let automatic=format!("Share titles, episodes and playback progress from {} with {} ({account}) as you watch. This may update your watch history. Only new playback events are sent. Changes already waiting still need your review.",profile.name,p.label());
-        let extra=format!("Queue {}’s playback for {} ({account}) on this PC. Your viewing progress source stays the same. You can review each update or allow automatic sending separately.",profile.name,p.label());
+        let extra=format!("Queue {}’s playback for {} ({account}) on {device}. Your viewing progress source stays the same. You can review each update or allow automatic sending separately.",profile.name,p.label(),device=kinno_windows::device_text!("this "));
         let (label,detail,ok,destructive)=match self.screen{
             Screen::Additional=>("Track here too?",extra.as_str(),"Queue updates",false),
             Screen::Automatic=>("Send automatically?",automatic.as_str(),"Allow sending",false),
@@ -366,7 +366,7 @@ impl Setup{
                             self.screen=Screen::Main;
                             if choice==Screen::Remove{self.entry.clear();self.secret.clear()}
                             self.notice=match choice{
-                                Screen::Additional=>"Playback updates will wait for your review on this PC.",
+                                Screen::Additional=>kinno_windows::device_text!("Playback updates will wait for your review on this ", "."),
                                 Screen::Automatic=>"Automatic playback updates are on for this account.",
                                 Screen::Remove=>"Disconnected.",
                                 _=>"Import complete. Your local edits are preserved."
@@ -441,7 +441,7 @@ impl Setup{
             let automatic=integrations::actions::automatic(store.data().active(),p);
             let control=if primary{"tracker-report"}else{"tracker-additional"};
             let label=if primary{"Record playback"}else{"Also track playback here"};
-            let detail=if p==AniList{"Completed anime only"}else if automatic{"Record titles and progress"}else{"Queue for review on this PC"};
+            let detail=if p==AniList{"Completed anime only"}else if automatic{"Record titles and progress"}else{kinno_windows::device_text!("Queue for review on this ")};
             if toggle_row(ui,control,r,label,detail,enabled).clicked(){
                 if !primary&&!enabled{self.confirm(Screen::Additional);return}
                 match store.edit(|d|if primary{integrations::actions::set_reporting(d.active_mut(),p,!enabled)}

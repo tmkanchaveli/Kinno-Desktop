@@ -47,7 +47,7 @@ impl Browse{
         let top=rect(0.,0.,b.w,navigation::HEIGHT);
         let nav=navigation::overlay(ui,brand,art,d,Page::Detail(key.to_owned()),&body_id);
         if !matches!(nav,Act::Idle){return nav}
-        let jump=episodes&&t.episodes.len()>1&&ui.input_mut(|i|i.consume_key(Modifiers::CTRL,egui::Key::F));
+        let jump=episodes&&t.episodes.len()>1&&ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,egui::Key::F));
         if jump{
             self.finding_episode=true;focus::request("episode-search");
         }

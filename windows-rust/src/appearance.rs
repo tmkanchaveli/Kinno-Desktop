@@ -22,7 +22,9 @@ pub const COLORS:&[Choice]=&[
 pub const BACKGROUNDS:&[Choice]=&[
     ("#00000000","Clear"),("#8C000000","Smoke"),("#B8111827","Ink"),("#AD7F1D1D","Wine"),("#AD064E3B","Pine"),("#AD1E3A8A","Navy")
 ];
-pub const FACES:&[Choice]=&[("default","Player default"),("sans","Segoe UI"),("serif","Georgia"),("mono","Consolas")];
+const SANS: &str = if cfg!(windows) { "Segoe UI" } else { "Helvetica" };
+const MONO: &str = if cfg!(windows) { "Consolas" } else { "Menlo" };
+pub const FACES:&[Choice]=&[("default","Player default"),("sans",SANS),("serif","Georgia"),("mono",MONO)];
 pub fn argb(raw:&str)->Option<u32>{
     let raw=raw.trim();
     let s=raw.strip_prefix('#').unwrap_or(raw);
@@ -44,7 +46,7 @@ pub fn with_opacity(raw:&str,percent:u8)->Option<String>{
 }
 pub fn visible(raw:&str)->bool{argb(raw).is_some_and(|n|n>>24!=0)}
 pub fn font_name(id:&str)->&'static str{
-    match id{"sans"=>"Segoe UI","serif"=>"Georgia","mono"=>"Consolas",_=>""}
+    match id{"sans"=>SANS,"serif"=>"Georgia","mono"=>MONO,_=>""}
 }
 pub fn new_video(data:&Data)->SubtitleStyle{
     use Key::*;

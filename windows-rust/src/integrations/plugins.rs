@@ -1,4 +1,4 @@
-//! Windows plugin metadata, review and runtime boundary. Script execution
+//! Desktop plugin metadata, review and runtime boundary. Script execution
 //! belongs to the cancellable worker. Only profile settings are persisted.
 use crate::{
     model::{Data, Episode, Profile, Source, Title, now},

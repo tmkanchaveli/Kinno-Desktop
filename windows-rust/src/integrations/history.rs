@@ -110,12 +110,16 @@ impl Reply {
                     can_report_skips && provider == Trakt,
                 )?;
                 if provider == Trakt
-                    && snapshot
-                        .trakt
-                        .as_ref()
-                        .is_some_and(|s| s.deferred.is_empty())
+                    && let Some(state) = &snapshot.trakt
                 {
                     let account = p.tracking.accounts.get_mut(&provider).ok_or(STALE)?;
+                    // Projection can also discover conflicting IDs after the
+                    // episode check. Retain the last complete snapshot, but
+                    // do not replay it indefinitely when activity is unchanged.
+                    account.trakt_retry = result.1 > 0 || !state.deferred.is_empty();
+                    if account.trakt_retry {
+                        return Ok(result);
+                    }
                     let saved = Some(ArcSnapshot(Arc::new(snapshot)));
                     if account.snapshot.is_some() {
                         account.snapshot = saved;

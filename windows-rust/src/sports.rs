@@ -25,6 +25,12 @@ impl Interests{
             leagues.iter().any(|id|self.soccer_league_ids.contains(*id))||teams.iter().any(|id|self.soccer_team_ids.contains(*id)))
     }
 }
+#[cfg(target_os = "macos")]
+fn decompose(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    s.nfkd().collect()
+}
+#[cfg(windows)]
 fn decompose(s:&str)->String{
     use windows_sys::Win32::Globalization::{NormalizationKD,NormalizeString};
     if s.is_ascii(){return s.to_owned()}

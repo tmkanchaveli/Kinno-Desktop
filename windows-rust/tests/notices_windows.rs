@@ -1,3 +1,4 @@
+#![cfg(windows)]
 //! Windows notices and community contracts. No installed application is used.
 //! See verification/kinno-2.0/windows/tools/release/notices_package.py for the
 //! two ignored process fixtures with a real archive and isolated loopback.

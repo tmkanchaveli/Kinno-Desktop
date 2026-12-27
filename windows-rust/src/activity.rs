@@ -70,9 +70,9 @@ impl Activity{
         let state=if on&&!retry{self.worker.status()}else{Status::Off};
         let (status,detail)=match state{
             Status::Off if retry=>("Sharing stopped","Retry to keep sharing off when Kinno restarts."),
-            Status::Active=>("Sharing on this PC","Discord accepted your latest activity."),
+            Status::Active=>(kinno_windows::device_text!("Sharing on this "),"Discord accepted your latest activity."),
             Status::Connecting=>("Connecting…","Waiting for the Discord desktop app."),
-            Status::Retrying=>("Waiting for Discord","Open Discord on this PC. Kinno will try again automatically."),
+            Status::Retrying=>("Waiting for Discord",kinno_windows::device_text!("Open Discord on this ", ". Kinno will try again automatically.")),
             Status::Unavailable=>("Unavailable","Kinno couldn’t connect. Check Discord and try again."),
             Status::Off if on=>("Starting…","Looking for the Discord desktop app."),
             Status::Off=>("Sharing is off","Kinno is keeping your activity private."),
@@ -106,7 +106,7 @@ impl Activity{
             let label="What people can see";
             line(ui.painter(),r,label,bold(20.),FG);describe(ui,r,label,true);
             note(ui,"When enabled, Kinno shares the section you’re browsing and public titles you open or play. Discord may show the episode, artwork, pause state and time left.",FG);
-            note(ui,"This applies to every profile on this PC. Sharing stops at the profile picker. Search terms, local filenames, private server titles and profile names stay private.",DIM);
+            note(ui,kinno_windows::device_text!("This applies to every profile on this ", ". Sharing stops at the profile picker. Search terms, local filenames, private server titles and profile names stay private."),DIM);
         });act
     }
 }

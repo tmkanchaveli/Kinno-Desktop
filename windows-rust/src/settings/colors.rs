@@ -34,21 +34,34 @@ pub(super) fn sample(p:&Painter,center:Pos2,value:&str,size:f32){
     p.rect_filled(r,5,c);
     p.rect_stroke(r,5,Stroke::new(1.,Color32::from_white_alpha(85)),StrokeKind::Inside);
 }
-// Keep the preview and the Windows subtitle renderer on the same family
+// Keep the preview and the native subtitle renderer on the same family
 // where available. Never bundle a system font into the portable build.
 fn caption_font(ctx:&Context,id:&str,heavy:bool,size:f32)->FontId{
+    #[cfg(windows)]
     let file=match (id,heavy){
         ("mono",false)=>"consola",("mono",true)=>"consolab",
         ("serif",false)=>"georgia",("serif",true)=>"georgiab",
         ("sans",false)=>"segoeui",("sans",true)=>"segoeuib",
         (_,false)=>"arial",(_,true)=>"arialbd"
     };
+    #[cfg(windows)]
     let name=format!("Caption {file}");
+    #[cfg(target_os = "macos")]
+    let name=format!("Caption {} {heavy}",style::font_name(id));
     let family=FontFamily::Name(name.clone().into());
     if ctx.fonts(|f|f.definitions().families.contains_key(&family)){return FontId::new(size,family)}
-    let attempted=Id::new(("caption-font",file));
+    let attempted=Id::new(("caption-font",&name));
     if ctx.data_mut(|d|d.get_temp::<bool>(attempted).is_none()){
         ctx.data_mut(|d|d.insert_temp(attempted,true));
+        #[cfg(target_os = "macos")]
+        {
+            let face = match style::font_name(id) { "" => "Arial", name => name };
+            if let Some(font)=kinno_windows::translation::core_text::system_face(face,'A',heavy) {
+                ctx.add_font(FontInsert::new(&name,font,vec![InsertFontFamily{family,priority:FontPriority::Highest}]));
+                ctx.request_repaint();
+            }
+        }
+        #[cfg(windows)]
         if let Some(root)=std::env::var_os("SystemRoot"){
             let path=std::path::PathBuf::from(root).join("Fonts").join(format!("{file}.ttf"));
             if path.metadata().is_ok_and(|m|m.is_file()&&m.len()<3_000_000)&&let Ok(bytes)=std::fs::read(path){

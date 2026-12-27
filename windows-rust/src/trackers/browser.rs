@@ -89,9 +89,9 @@ impl Setup {
             if p == AniList { "nuviofork" } else { "nuvio" },
         ) {
             self.error = if p == AniList {
-                "Windows cannot return to this copy of Kinno. Use an access token instead."
+                if cfg!(windows) { "Windows cannot return to this copy of Kinno. Use an access token instead." } else { "macOS cannot return to this copy of Kinno. Use an access token instead." }
             } else {
-                "Windows cannot return to this copy of Kinno. Use a sign-in code instead."
+                if cfg!(windows) { "Windows cannot return to this copy of Kinno. Use a sign-in code instead." } else { "macOS cannot return to this copy of Kinno. Use a sign-in code instead." }
             }
             .into();
             focus::request("browser-mode");
@@ -154,7 +154,7 @@ impl Setup {
         caption(ui, "Finish in your browser");
         note(
             ui,
-            "Approve access, then allow Windows to open Kinno. This request expires after five minutes. You can leave this page while you wait.",
+            if cfg!(windows) { "Approve access, then allow Windows to open Kinno. This request expires after five minutes. You can leave this page while you wait." } else { "Approve access, then allow macOS to open Kinno. This request expires after five minutes. You can leave this page while you wait." },
             DIM,
         );
         let r = slot(ui, 59.);

@@ -41,7 +41,7 @@ impl Setup{
         let key=if self.discard||self.remove{"tmdb-confirm"}else if self.checking.is_some(){"tmdb-connecting"}else if self.replacing||!active{"tmdb-form"}else{"tmdb-ready"};
         vertical(ui,key,rect(x-4.,76.,width+12.,b.h-82.),|ui|{
             if self.remove||self.discard{
-                note(ui,if self.remove&&(public||tmdb::using_default(store.data())){"Disconnect discovery for this profile only? Other profiles will keep their access."}else if self.remove{"Remove this profile’s key and clear its discovery rows? Saved titles and viewing progress will stay on this PC."}else{"The new key hasn’t been saved. Do you want to stop editing?"},FG);
+                note(ui,if self.remove&&(public||tmdb::using_default(store.data())){"Disconnect discovery for this profile only? Other profiles will keep their access."}else if self.remove{kinno_windows::device_text!("Remove this profile’s key and clear its discovery rows? Saved titles and viewing progress will stay on this ", ".")}else{"The new key hasn’t been saved. Do you want to stop editing?"},FG);
                 if !self.error.is_empty(){note(ui,&self.error,ERROR)}
                 let r=slot(ui,60.);let w=(r.width()*0.47).min(160.);
                 if text_button(ui,"keep-key",rect(r.left(),r.top()+4.,w,48.),if self.remove{"Stay connected"}else{"Keep editing"},Tone::Neutral){act=Act::Back}
@@ -110,7 +110,7 @@ impl Setup{
                 if input.width()<r.width()&&click(ui,"clear-key",rect(r.right()-46.,input.top(),46.,48.),"Clear key",Icon::Close,false,Tone::Neutral){
                     self.entry.clear();self.error.clear();focus::request("tmdb-key")
                 }
-                let tip="Find it in your TMDB account under Settings → API. It’s saved for this Windows user and this Kinno profile.";
+                let tip=if cfg!(windows) { "Find it in your TMDB account under Settings → API. It’s saved for this Windows user and this Kinno profile." } else { "Find it in your TMDB account under Settings → API. It’s saved for this Mac user and this Kinno profile." };
                 if !short{note(ui,tip,DIM)}
                 if !active{
                     let setting=self.enhance.unwrap_or_else(||Pref::Tmdb.on(d));
@@ -129,7 +129,7 @@ impl Setup{
                 if text_button(ui,"cancel-key",rect(r.left()+189.,r.top()+9.,105.,50.),"Cancel",Tone::Neutral){act=Act::Back}
                 if short{note(ui,tip,DIM)}
             }else{
-                note(ui,if public{"Home uses public lists from MDBList, Cinemeta and MetaHub, with curated network picks. Connect TMDB for live network rankings and catalog search."}else if tmdb::using_default(d){"Discovery uses this Kinno account’s setup on this PC. You can use your own key or disconnect just this profile."}else{"Networks, Genres and trending titles are available on Home. You can also search the TMDB catalog."},FG);
+                note(ui,if public{"Home uses public lists from MDBList, Cinemeta and MetaHub, with curated network picks. Connect TMDB for live network rankings and catalog search."}else if tmdb::using_default(d){kinno_windows::device_text!("Discovery uses this Kinno account’s setup on this ", ". You can use your own key or disconnect just this profile.")}else{"Networks, Genres and trending titles are available on Home. You can also search the TMDB catalog."},FG);
                 let r=slot(ui,72.);
                 if public{
                     if text_button(ui,"replace-key",rect(r.left(),r.top()+8.,162.,48.),"Connect TMDB",Tone::Primary){self.replacing=true;focus::request("tmdb-key")}

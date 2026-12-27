@@ -15,8 +15,9 @@ mod agent;
 mod party;
 mod menus;
 use eframe::egui::*;
-use kinno_windows::{focus,model::*,mpv::{self,Session,Snapshot,Decoder,Engine},prefs::{Key as Pref,system_language},selection::{self,Seek},storage::{Store,Result},theme::*};
+use kinno_windows::{focus,model::*,mpv::{self,Session,Snapshot,Decoder,Engine},prefs::{Key as Pref,system_language},selection::{self,Seek},storage::{Save,Store,Result},theme::*};
 use crate::widgets::*;
+use std::sync::Arc;
 use std::time::{Duration,Instant};
 
 #[derive(PartialEq,Clone,Copy,Debug)]
@@ -34,6 +35,8 @@ pub struct Player{
     pub(crate) trailer_id:Option<String>,
     pub(crate) trailer_audio:Option<String>,
     trailer_refresh:Option<kinno_windows::tasks::Ticket<crate::trailer::Stream>>,
+    opening:Option<Save<()>>,
+    track_save:Option<Save<kinno_windows::tracks::Book>>,
     hold:kinno_windows::hold::Hold,
     pub(crate) guide:guidance::Guide,
     badges:crate::badges::Cache,
@@ -42,13 +45,14 @@ pub struct Player{
     reporting:Option<kinno_windows::servers::Reporter>,recorder:tracking::Recorder,
     upcoming:Option<(usize,crate::sourcing::Lookup)>,waiting:bool,
     unattended:u8,watch_prompt:Option<Instant>,
-    alternate_agent:bool,
+    open_retry:agent::Retry,
+    viewer:std::sync::Weak<()>,
     successor:Option<crate::connections::successor::Query>,checked_next:bool,
     deck:Option<kinno_windows::shuffle::Deck>,next_ep:Option<usize>,shuffled:bool,
     channel_step:Option<isize>,
     pub(super) peer:Option<kinno_windows::peer::Stream>,
     title:Title,ep:usize,slot:u8,sources:Vec<Source>,order:Vec<usize>,index:usize,attempt:usize,
-    session:Option<Session>,snap:Snapshot,intent:Intent,tracks:kinno_windows::tracks::Book,
+    session:Option<Session>,snap:Arc<Snapshot>,intent:Intent,tracks:kinno_windows::tracks::Book,
     started:Instant,last_motion:Instant,last_input:Instant,last_write:Instant,
     face:face::CaptionFace,
     engine_checks:u32,opened:bool,recovery:selection::Recovery,reopens:usize,ended:bool,error:Option<String>,save_error:Option<String>,warning:Option<String>,
@@ -68,8 +72,8 @@ impl Player{
         let tracks=kinno_windows::tracks::Book::open(d.active(),t,ep,Pref::RememberDelay.on(d));
         let intent=Intent{paused:false,muted,start:pos,speed:1.,volume:Pref::Volume.number(d)as f64,audio_delay:0.,delay:tracks.delay,sub:tracks.disabled().then(||"none".into()),audio:None,external:vec![],sub_track:None,audio_track:None,size:Pref::Size.number(d)as u16,height:Pref::Offset.number(d)};
         let time=Instant::now();
-        Ok(Self{hold:Default::default(),peer:None,face:Default::default(),chapters:chapters::Timeline::new(d,pos),upcoming:None,waiting:false,successor:None,checked_next:false,deck:None,next_ep:None,shuffled:false,transport:Default::default(),negotiating:None,reporting:None,recorder:tracking::Recorder::new(d.active(),t),channel_step:None,guide:Default::default(),badges:Default::default(),party:Default::default(),online:Default::default(),pool,title:t.clone(),ep:i,slot:d.active_slot,sources,order,index,attempt:0,
-            trailer_id:None,trailer_audio:None,trailer_refresh:None,unattended:0,watch_prompt:None,alternate_agent:false,session:None,snap:Snapshot{position:pos,..Default::default()},intent,tracks,
+        Ok(Self{opening:None,track_save:None,hold:Default::default(),peer:None,face:Default::default(),chapters:chapters::Timeline::new(d,pos),upcoming:None,waiting:false,successor:None,checked_next:false,deck:None,next_ep:None,shuffled:false,transport:Default::default(),negotiating:None,reporting:None,recorder:tracking::Recorder::new(d.active(),t),channel_step:None,guide:Default::default(),badges:Default::default(),party:Default::default(),online:Default::default(),pool,title:t.clone(),ep:i,slot:d.active_slot,sources,order,index,attempt:0,
+            trailer_id:None,trailer_audio:None,trailer_refresh:None,unattended:0,watch_prompt:None,open_retry:Default::default(),viewer:Arc::downgrade(&d.active().viewer_lifetime),session:None,snap:Arc::new(Snapshot{position:pos,..Default::default()}),intent,tracks,
             started:time,last_motion:time,last_input:time,last_write:time,engine_checks:0,opened:false,recovery:selection::Recovery::default(),reopens:0,ended:false,error:None,save_error:None,warning:None,
             menu:None,seek:Seek::default(),hidden:false,fullscreen:false,pip:None,last_pos:u8::MAX,defer_seek:None,loaded_once:false,last_identity:String::new(),last_duration:None,source_seekable:false,request_episode:None,next_dismissed:false,last_sub:None,opacity:100,show_all_tracks:false,embedded_tab:false})
     }
@@ -77,7 +81,7 @@ impl Player{
     pub fn from_beginning(&mut self){
         debug_assert!(self.session.is_none()&&!self.loaded_once);
         self.chapters.restart();self.intent.start=0.;
-        self.snap.position=0.;
+        Arc::make_mut(&mut self.snap).position=0.;
     }
     pub fn plan_next(&mut self,d:&Data,mut deck:kinno_windows::shuffle::Deck){
         self.shuffled=kinno_windows::shuffle::mode(d,&self.title).is_some();
@@ -111,12 +115,19 @@ impl Player{
             restore_sub:want.sub_track.clone().or_else(||self.tracks.embedded(false)),
         }
     }
-    // A rejected public trailer can have two expired URLs. Renew them as a
-    // pair within the existing retry budget, without installing a helper.
+    fn playback_error(&mut self,snap:&Snapshot,e:String,ctx:&Context,root:&std::path::Path){
+        // Respect a provider rate limit even if more fallback URLs exist.
+        if snap.http_status==Some(429){self.stop_with_error(e);return}
+        if self.retry_open(snap,ctx,root){return}
+        if self.trailer_id.is_some()&&matches!(snap.http_status,Some(403|428)){
+            self.failure("The trailer service refused playback. Retry or use More options to open it in your browser.".into());
+        }else if !self.retry_transport(){self.failure(e)}
+    }
     fn retry_open(&mut self,snap:&Snapshot,ctx:&Context,root:&std::path::Path)->bool{
-        if !self.should_retry_agent(snap){return false}
-        self.alternate_agent=true;
+        let Some(retry)=self.startup_retry(snap) else{return false};
+        self.open_retry=retry;
         self.reopen(self.index);
+        // A rejected trailer can have two expired URLs. Renew them together.
         self.refresh_trailer(ctx,root);
         true
     }
@@ -144,15 +155,14 @@ impl Player{
         self.session.take();self.negotiating=None;self.reporting=None;
         self.chapters.reopen();
         self.transport.info=None;
-        if source!=self.index{self.alternate_agent=false;self.transport=Default::default();self.online=Default::default()}else{self.online.reopen()}
+        if source!=self.index{self.open_retry=Default::default();self.transport=Default::default();self.online=Default::default()}else{self.online.reopen()}
         self.reopens+=1;self.index=source;self.started=Instant::now();self.last_motion=self.started;
-        self.snap=Snapshot{position:self.intent.start,paused:self.intent.paused,muted:self.intent.muted,..Default::default()};
+        self.snap=Arc::new(Snapshot{position:self.intent.start,paused:self.intent.paused,muted:self.intent.muted,..Default::default()});
         self.opened=false;self.source_seekable=false;self.error=None;self.ended=false;self.warning=None;self.last_pos=u8::MAX;
         self.menu=None;self.seek.cancel();self.defer_seek=None;self.wake();focus::request("pause");
     }
     fn wake(&mut self){self.hidden=false;self.last_input=Instant::now();}
     fn failure(&mut self,reason:String){
-        self.cancel_hold();
         let revoked=self.transport.revoked();
         if !revoked&&self.opened&&(self.sources[self.index].uri.starts_with("http")||self.sources[self.index].server.is_some())&&
             self.recovery.arm(self.intent.start,self.last_duration,self.source_seekable){
@@ -161,6 +171,10 @@ impl Player{
         if !revoked&&!self.opened&&!self.recovery.pending()&&self.attempt+1<self.order.len(){
             self.attempt+=1;self.reopen(self.order[self.attempt]);return
         }
+        self.stop_with_error(reason);
+    }
+    fn stop_with_error(&mut self,reason:String){
+        self.cancel_hold();
         self.session.take();self.negotiating=None;self.reporting=None;
         self.chapters.reopen();self.menu=None;self.error=Some(reason);self.wake();focus::request("retry-source");
     }
@@ -172,7 +186,12 @@ impl Player{
     }
     fn select(&mut self,i:usize){
         if i>=self.sources.len(){return}
+        if !self.open_retry.alternate(){self.open_retry=Default::default()}
         self.recovery=selection::Recovery::default();self.attempt=0;self.order=vec![i];self.reopen(i);
+    }
+    fn owns_playback(&self,d:&Data)->bool{
+        let p=d.active();
+        p.slot==self.slot&&!p.needs_pin()&&self.viewer.ptr_eq(&Arc::downgrade(&p.viewer_lifetime))
     }
     fn failed_save(&mut self,error:String){
         self.save_error=Some(error);
@@ -201,7 +220,7 @@ impl Player{
     }
     fn save_playback(&mut self,store:&mut Store,finished:bool,periodic:bool)->Result<()>{
         if !self.loaded_once||self.ended||matches!(self.title.kind.as_str(),"tv"|"trailer"){return Ok(())}
-        if store.data().active_slot!=self.slot{return Err("The active profile changed. Progress was kept separate.".into())}
+        if !self.owns_playback(store.data()){return Err("The active profile changed. Progress was kept separate.".into())}
         let pos=if finished{self.last_duration.unwrap_or(self.intent.start)}else{self.intent.start};
         let position=Progress::from_playback(pos,self.last_duration,finished,self.last_identity.clone()).map(|mut p|{
             if self.error.is_some()||self.recovery.pending(){p.completed=false;}
@@ -214,7 +233,14 @@ impl Player{
         let volume=self.intent.volume.round() as i32;
         if release.is_some()||self.tracks.pending()||position.is_some()||Pref::Volume.number(store.data())!=volume{
             let change=kinno_windows::storage::PlaybackSave{slot:self.slot,position,release,volume};
-            if periodic&&!self.tracks.pending(){
+            if periodic&&self.tracks.pending(){
+                let tracks=self.tracks.clone();
+                self.track_save=Some(store.save_later(move|d|{
+                    change.apply(d)?;
+                    tracks.apply(d.active_mut());
+                    Ok(tracks)
+                }));
+            }else if periodic{
                 store.checkpoint(change)?;
             }else{
                 store.edit(|d|{
@@ -222,6 +248,7 @@ impl Player{
                     self.tracks.apply(d.active_mut());
                     Ok(())
                 })?;
+                self.track_save=None;
                 self.tracks.committed();
             }
         }
@@ -233,6 +260,13 @@ impl Player{
             Ok(ready)=>ready,
             Err(e)=>{self.failed_save(e);false}
         };
+        if let Some(Err(e))=Save::take(&mut self.opening){self.warning=Some(e)}
+        if let Some(result)=Save::take(&mut self.track_save){
+            match result{
+                Ok(saved)=>self.tracks.acknowledge(&saved),
+                Err(e)=>self.failed_save(e),
+            }
+        }
         if self.ended{return}
         if let Some(e)=self.peer.as_ref().and_then(|s|s.terminal_error()){
             if self.error.as_deref()!=Some(e){
@@ -242,7 +276,11 @@ impl Player{
             return
         }
         if self.error.is_some(){return}
+        if !self.owns_playback(store.data()){
+            self.stop_with_error("The active profile changed. Reopen the video from your profile.".into());return
+        }
         if self.session.is_none(){
+            if self.open_retry.waiting(Instant::now()){return}
             if !self.trailer_ready(){return}
             let Some(runtime)=runtime else{return};
             let engine=match runtime{Err(e)=>{self.error=Some(e.clone());self.menu=None;focus::request("check-engine");return},Ok(engine)=>engine};
@@ -263,7 +301,7 @@ impl Player{
             options.network_vod=self.title.kind!="tv"&&self.peer.is_none()&&
                 uri.split_once("://").is_some_and(|(scheme,_)|scheme.eq_ignore_ascii_case("http")||scheme.eq_ignore_ascii_case("https"));
             if options.network_vod&&self.agent_compatible(){
-                agent::apply(&mut options.headers,self.alternate_agent)
+                agent::apply(&mut options.headers,self.open_retry.alternate())
             }
             match Session::open(ctx,engine,uri,options){
                 Ok(s)=>{self.session=Some(s);self.last_motion=self.started;}
@@ -273,36 +311,35 @@ impl Player{
         let session=self.session.as_ref().unwrap();
         let snap=session.snapshot();
         if let Some(e)=snap.error.clone(){
-            if self.retry_open(&snap,ctx,store.root()){return}
-            if self.trailer_id.is_some()&&matches!(snap.http_status,Some(403|428)){
-                self.failure("The trailer service refused playback. Retry or use More options to open it in your browser.".into());
-            }else if !self.retry_transport(){self.failure(e)}
+            self.playback_error(&snap,e,ctx,store.root());
             return
         }
-        if let Some(warning)=snap.warning.clone(){self.warning=Some(warning)}
+        if snap.warning.is_some()&&self.warning!=snap.warning{self.warning.clone_from(&snap.warning)}
         if snap.loaded&&(snap.playing||snap.paused){
             let was_open=self.opened;
             // WASAPI can bind before PLAYBACK_RESTART. Synchronize the editor
             // on the first playable snapshot even if the earlier ID matched.
             if !was_open||snap.output!=self.snap.output{self.intent.audio_delay=snap.audio_delay}
             if !was_open&&!matches!(self.title.kind.as_str(),"tv"|"trailer"|"cloud"){
-                let key=self.title.episode_key(self.episode());
-                if let Err(e)=store.edit(|d|{
-                    d.active_mut().interrupted=Pref::ResumeAfter.on(d).then_some(key);
-                    Ok(())
-                }){self.warning=Some(e)}
+                let key=Pref::ResumeAfter.on(store.data()).then(||self.title.episode_key(self.episode()));
+                if store.data().active().interrupted!=key{
+                    self.opening=Some(store.save_later(move|d|{
+                        d.active_mut().interrupted=key;
+                        Ok(())
+                    }));
+                }
             }
-            if !was_open&&self.title.kind=="tv"{
+            if !was_open&&self.title.kind=="tv"&&store.data().active().recent.first()!=Some(&self.title.id){
                 let channel=self.title.id.clone();
-                if let Err(e)=store.edit(|d|{
+                self.opening=Some(store.save_later(move|d|{
                     let recent=&mut d.active_mut().recent;recent.retain(|s|s!=&channel);
                     recent.insert(0,channel);recent.truncate(30);Ok(())
-                }){self.warning=Some(e)}
+                }));
             }
             if !was_open&&self.engine_checks>0&&self.menu.is_none(){focus::request("pause");}
             self.opened=true;self.loaded_once=true;
             if let Some(reporter)=&mut self.reporting&&!snap.seeking&&!reporter.position(snap.position,snap.paused){
-                self.warning=Some("Server progress is unavailable. Your place stays on this PC.".into())
+                self.warning=Some(kinno_windows::device_text!("Server progress is unavailable. Your place stays on this ", ".").into())
             }
             if !was_open{self.last_identity=selection::identity(&self.sources[self.index]);self.last_duration=snap.duration;}
             if snap.duration.is_some(){self.last_duration=snap.duration;}
@@ -323,12 +360,11 @@ impl Player{
         }
         self.snap=snap;
         self.observe_tracking(store);
-        if self.opened&&self.tracks.pending()&&self.save_error.is_none()&&self.last_input.elapsed()>Duration::from_millis(180){
-            if let Err(e)=self.save(store,false){self.failed_save(e);return}
-        }
         if self.snap.eof{
             if self.save_error.is_none(){self.end_stream(store)}
-        }else if ready&&self.opened&&self.last_write.elapsed()>Duration::from_secs(8)&&self.save_error.is_none()
+        }else if ready&&!store.saving()&&self.opened&&self.save_error.is_none()
+            &&(self.last_write.elapsed()>Duration::from_secs(8)
+                ||self.tracks.pending()&&self.last_input.elapsed()>Duration::from_millis(180))
             &&let Err(e)=self.save_playback(store,false,true){self.failed_save(e);}
     }
     fn end_stream(&mut self,store:&mut Store){
@@ -379,7 +415,7 @@ impl Player{
         result["hold_active"]=self.hold.active().into();
         result["unattended"]=self.unattended.into();
         result["watch_prompt"]=self.watch_prompt.is_some().into();
-        result["alternate_agent"]=self.alternate_agent.into();
+        result["alternate_agent"]=self.open_retry.alternate().into();
         result["hold_pending"]=self.hold.pending().into();
         result["transport"]=self.transport.metrics();
         result["engine_checks"]=self.engine_checks.into();result["sub_codec"]=s.sub_codec.clone().into();
@@ -489,7 +525,7 @@ fn late_reconnect_preserves_cutoff_or_completes_before_autoplay(){
         player.failure("Disconnect".into());
         assert!(player.recovery.pending());
         player.opened=true;player.intent.start=position;
-        player.snap=Snapshot{loaded:true,eof:true,position,duration:Some(240.),..Default::default()};
+        player.snap=Arc::new(Snapshot{loaded:true,eof:true,position,duration:Some(240.),..Default::default()});
         player.end_stream(&mut store);
         if position==233.{
             assert!(player.error.is_some()&&!player.ended);

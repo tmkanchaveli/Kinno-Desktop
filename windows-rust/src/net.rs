@@ -24,12 +24,16 @@ pub fn local(url:&Url)->bool{
         _=>false
     }
 }
+#[cfg(windows)]
+pub const USER_AGENT: &str = "Kinno/Windows";
+#[cfg(target_os = "macos")]
+pub const USER_AGENT: &str = "Kinno/macOS";
 pub fn client(seconds:u64)->ureq::Agent{
     ureq::Agent::new_with_config(ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(seconds)))
         .timeout_connect(Some(Duration::from_secs(seconds.min(6))))
         .timeout_per_read(Some(Duration::from_secs(seconds.min(12))))
-        .max_redirects(0).http_status_as_error(false).user_agent("Kinno/Windows").build())
+        .max_redirects(0).http_status_as_error(false).user_agent(crate::net::USER_AGENT).build())
 }
 pub fn status(code:u16)->Result<()>{
     match code{

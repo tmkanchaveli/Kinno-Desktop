@@ -96,7 +96,7 @@ impl Viewers{
             if click(ui,"profile-sign-in",rect(r.left(),r.top(),195.,48.),if d.active().account.is_some(){"Kinno account"}else{"Sign in to Kinno"},Icon::Profile,true,Tone::Neutral){act=Act::Go(crate::nav::Page::Account)}
         }
         if d.profiles.len()<6{
-            ui.add_space(18.);caption(ui,"Add a profile on this PC");
+            ui.add_space(18.);caption(ui,kinno_windows::device_text!("Add a profile on this "));
             let r=slot(ui,58.);
             let resp=edit_line(ui,"profile-name",rect(r.left(),r.top()+5.,r.width()-100.,48.),&mut self.new_profile,"Name",false,false);
             if resp.changed(){self.error.clear()}
@@ -129,7 +129,7 @@ impl Viewers{
         }
         if !p.identity.avatar_url.is_empty()||!p.identity.avatar_id.is_empty(){
             let r=slot(ui,70.);
-            if row(ui,"initials",r,"Use my initial","Remove the saved portrait on this PC",None,Some(self.initials)).clicked(){self.initials=!self.initials}
+            if row(ui,"initials",r,"Use my initial",kinno_windows::device_text!("Remove the saved portrait on this "),None,Some(self.initials)).clicked(){self.initials=!self.initials}
         }
         ui.add_space(15.);
         let r=slot(ui,63.);
@@ -140,7 +140,7 @@ impl Viewers{
         }
         caption(ui,"Profile lock");
         note(ui,if p.identity.managed{"This profile belongs to a Kinno account. PIN changes apply to that account."}
-            else{"Ask for four digits when switching to this viewer or restarting Kinno. This PIN is for this PC."},DIM);
+            else{kinno_windows::device_text!("Ask for four digits when switching to this viewer or restarting Kinno. This PIN is for this ", ".")},DIM);
         let r=slot(ui,63.);
         if text_button(ui,"profile-pin",rect(r.left(),r.top(),159.,46.),if p.locked{"Change PIN"}else{"Set PIN"},Tone::Neutral){self.open(p,View::Pin(Intent::Save))}
         if p.locked&&text_button(ui,"remove-pin",rect(r.left()+166.,r.top(),147.,46.),"Remove PIN",Tone::Danger){self.open(p,View::Pin(Intent::Remove))}
@@ -176,7 +176,7 @@ impl Viewers{
             let can_link=!ident.server.is_empty()&&!ident.owner.is_empty();
             if required&&!can_link{note(ui,"This profile needs its original account. Check that the copied data includes the server settings and a recently verified profile.",FG);return false}
             if !required{
-                note(ui,"Use the PIN last verified on this PC.",DIM);
+                note(ui,kinno_windows::device_text!("Use the PIN last verified on this ", "."),DIM);
                 if can_link{
                     let r=slot(ui,56.);
                     if text_button(ui,"use-account",rect(r.left(),r.top(),198.,44.),if self.connect{"Use saved PIN"}else{"Sign in to verify"},Tone::Neutral){self.connect=!self.connect;self.pin.clear();self.password.clear()}

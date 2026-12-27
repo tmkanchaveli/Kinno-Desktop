@@ -105,7 +105,7 @@ impl Reconcile{
         let mut action=Act::Idle;let mut start=false;let mut disable=false;let mut auto=false;let mut sets=None;
         vertical(ui,"sync-body",rect((b.w-width)*0.5-4.,85.,width+8.,b.h-93.),|ui|{
             let host=p.account.as_ref().and_then(|a|url::Url::parse(&a.base).ok()).and_then(|u|u.host_str().map(str::to_owned));
-            let source=host.as_deref().unwrap_or("This PC");
+            let source=host.as_deref().unwrap_or(kinno_windows::device_text!("This "));
             caption(ui,&format!("{}    ·    {source}",p.name));
             if !r.incomplete.clear()&&p.account.is_some(){
                 note(ui,&r.incomplete.message(),FOCUS);
@@ -115,7 +115,7 @@ impl Reconcile{
             }
             if !r.enabled||p.account.is_none(){
                 if !self.message.is_empty()&&self.failed{note(ui,&self.message,ERROR)}
-                note(ui,"Keep your saved titles, viewing history, catalog collections and resume positions together for this profile. Files and personal folders stay on this PC.",FG);
+                note(ui,kinno_windows::device_text!("Keep your saved titles, viewing history, catalog collections and resume positions together for this profile. Files and personal folders stay on this ", "."),FG);
                 if self.confirm&&p.account.is_some(){
                     note(ui,"Kinno will compare both copies, send local changes and bring back server changes. You choose between conflicting positions.",DIM);
                     let a=slot(ui,61.);
@@ -133,7 +133,7 @@ impl Reconcile{
             }
             if let (Some(remote),Some(_))=(self.prefer_server,&r.collection_conflict){
                 caption(ui,"Catalog collections");
-                note(ui,if remote{"Use the server copy? This will replace the catalog collections on this PC."}else{"Keep this PC’s copy? The next sync will replace the catalog collections on the server."},FG);
+                note(ui,if remote{kinno_windows::device_text!("Use the server copy? This will replace the catalog collections on this ", ".")}else{kinno_windows::device_text!("Keep this ", "’s copy? The next sync will replace the catalog collections on the server.")},FG);
                 note(ui,"Personal folders and saved titles stay in place.",DIM);
                 let a=slot(ui,64.);let w=((a.width()-8.)/2.).min(215.);
                 if text_button(ui,"keep-comparing",rect(a.left(),a.top()+8.,w,47.),"Go back",Tone::Neutral){self.back();}
@@ -161,7 +161,7 @@ impl Reconcile{
             if let Some(other)=&r.collection_conflict{
                 caption(ui,"Catalog collections");
                 note(ui,"Both copies changed. Compare the differences before choosing which version to keep.",DIM);
-                for (i,(name,rows,other)) in [("This PC",&r.collections,other),("Server",other,&r.collections)].into_iter().enumerate(){
+                for (i,(name,rows,other)) in [(kinno_windows::device_text!("This "),&r.collections,other),("Server",other,&r.collections)].into_iter().enumerate(){
                     let detail=collection_diff(rows,other);
                     let a=slot(ui,74.);
                     if row(ui,&format!("collections-{i}"),a,&format!("{name}   ·   {}",rows.len()),&detail,Some(Icon::Folder),None).clicked(){
@@ -178,7 +178,7 @@ impl Reconcile{
                     line(ui.painter(),a,&title,medium(18.),FG);
                     let wide=a.width()>580.;let mut r=slot(ui,71.);
                     let w=if wide{(r.width()-10.)*0.5}else{r.width()};
-                    for (n,(name,v)) in [("This PC",local),("Server",remote)].into_iter().enumerate(){
+                    for (n,(name,v)) in [(kinno_windows::device_text!("This "),local),("Server",remote)].into_iter().enumerate(){
                         if n==1&&!wide{r=slot(ui,71.)}
                         let x=if wide{r.left()+n as f32*(w+10.)}else{r.left()};
                         let date=if v.updated_ms==0{"Removed on the server".into()}else{kinno_windows::guide::dated((v.updated_ms/1000)as i64)};
@@ -206,7 +206,7 @@ impl Reconcile{
         action
     }
     pub fn resolved(&mut self,use_remote:bool){
-        self.message=if use_remote{"Server position saved on this PC."}else{"Kept your position. Sync again to send it."}.into();
+        self.message=if use_remote{kinno_windows::device_text!("Server position saved on this ", ".")}else{"Kept your position. Sync again to send it."}.into();
         self.failed=false;focus::request("run-sync")
     }
 }

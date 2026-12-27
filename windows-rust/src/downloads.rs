@@ -4,7 +4,7 @@ use crate::{model::{Data,Profile,Source,Title,Episode},net,storage::{Store,Resul
 use serde::{Serialize,Deserialize};
 use sha2::{Digest,Sha256};
 use std::{sync::{Arc,atomic::{AtomicBool,AtomicU64,Ordering}},fs::{self,File,OpenOptions},path::{Path,PathBuf},
-    io::{Read,Write},thread::{self,JoinHandle},time::{Duration,Instant},os::windows::fs::MetadataExt};
+    io::{Read,Write},thread::{self,JoinHandle},time::{Duration,Instant}};
 mod copy;
 pub(crate) use copy::{import,Batch};
 const IO:&str="Can't write the download. Check free space and folder access, then retry.";
@@ -58,7 +58,7 @@ fn valid_component(s:&str)->bool{s.len()==64&&s.bytes().all(|c|c.is_ascii_hexdig
 /// points as well as ordinary symlinks. Never trust a provider's filename.
 fn check(path:&Path,dir:bool)->Result<u64>{
     match path.symlink_metadata(){
-        Ok(m) if m.file_attributes()&0x400==0 && if dir{m.is_dir()}else{m.is_file()}=>Ok(m.len()),
+        Ok(m) if !crate::storage::linked(&m) && if dir{m.is_dir()}else{m.is_file()}=>Ok(m.len()),
         Err(e) if !dir&&e.kind()==std::io::ErrorKind::NotFound=>Ok(0),
         _=>Err(IO.into()),
     }
@@ -282,7 +282,7 @@ fn run(root:&Path,slot:u8,j:&Item,m:&Meter,addons:&[crate::model::Addon])->Resul
     let agent=ureq::Agent::new_with_config(ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(6))).timeout_recv_response(Some(Duration::from_secs(12)))
         .timeout_per_read(Some(Duration::from_secs(8))).max_redirects(0)
-        .http_status_as_error(false).user_agent("Kinno/Windows").build());
+        .http_status_as_error(false).user_agent(crate::net::USER_AGENT).build());
     for attempt in 0..=3{
         match transfer(&agent,&j.source,&f,m){
             Ok(bytes)=>{

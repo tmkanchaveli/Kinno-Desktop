@@ -179,7 +179,7 @@ impl AccountProviders {
                 note(
                     ui,
                     if preview.shared() {
-                        "Shared by the primary profile. Choose a provider to review it for this PC."
+                        kinno_windows::device_text!("Shared by the primary profile. Choose a provider to review it for this ", ".")
                     } else {
                         "Choose a provider to review it. Kinno will ask before contacting it."
                     },

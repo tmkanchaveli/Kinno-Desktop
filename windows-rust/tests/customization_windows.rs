@@ -6,7 +6,9 @@ use kinno_windows::{
     storage::{Legacy, Properties, Store},
 };
 use serde_json::{Value, json};
-use std::{fs, os::windows::fs::OpenOptionsExt};
+use std::fs;
+#[path = "support/deny_save.rs"]
+mod test_store;
 
 fn get(d: &Data, key: &str) -> Value {
     serde_json::from_str(&d.active().settings[key]).unwrap()
@@ -366,13 +368,9 @@ fn approved_copy_protected_commit_locked_failure_reopen_and_retry() {
     );
     assert_eq!(Style::read(store.data().active()).width, 134);
     let before = fs::read(&state).unwrap();
-    assert!(before.starts_with(b"dpapi:v1:"));
+    assert!(before.starts_with(if cfg!(windows) { b"dpapi:v1:" } else { b"keychain:v1:" }));
     assert!(!String::from_utf8_lossy(&before).contains("poster_card_style"));
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(&state)
-        .unwrap();
+    let lock = test_store::deny_save(&state);
     let old = store.data().clone();
     assert!(
         store

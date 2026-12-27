@@ -1,4 +1,4 @@
-//! Optional Windows peer playback. Reading a profile or listing a source never
+//! Optional desktop peer playback. Reading a profile or listing a source never
 //! loads a library, opens a connection or grants permission to start a stream.
 use crate::storage::{Legacy, Properties, Result};
 mod abi;
@@ -6,6 +6,8 @@ mod native;
 mod selection;
 mod session;
 pub use native::verify_installation;
+#[cfg(target_os = "macos")]
+pub(crate) use native::check_abi;
 pub use session::{Stats, Stream};
 mod cache;
 #[cfg(test)]

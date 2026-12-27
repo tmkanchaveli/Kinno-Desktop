@@ -23,13 +23,16 @@ fn seconds(row:&Properties,field:&str)->Option<f64>{
     Some(ms.clamp(-60_000,60_000)as f64/1000.)
 }
 fn fingerprint(c:&Caption)->String{format!("{:x}",Sha256::digest(c.uri.as_bytes()))}
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Book{
     title:String,video:String,item:String,
     selected:Properties,
     pub delay:f64,
     pub outputs:BTreeMap<String,f64>,
     edits:BTreeMap<String,Properties>,
+}
+fn output_id(id: &str) -> bool {
+    id.starts_with("wasapi-") || id.starts_with("coreaudio-")
 }
 impl Book{
     pub fn open(p:&Profile,t:&Title,e:&Episode,remember:bool)->Self{
@@ -41,7 +44,7 @@ impl Book{
         let mut outputs=BTreeMap::new();
         if remember{
             for (id,row) in &p.overrides{
-                if id.starts_with("wasapi-")&&let Some(delay)=seconds(row,AUDIO_MS){outputs.insert(id.clone(),delay);}
+                if output_id(id)&&let Some(delay)=seconds(row,AUDIO_MS){outputs.insert(id.clone(),delay);}
             }
         }
         let item=if e.number>0{format!("{video}|{}|{}",e.season,e.number)}else{format!("{video}|-1|-1")};
@@ -107,7 +110,7 @@ impl Book{
     }
     pub fn timing(&mut self,device:Option<&str>,value:f64){
         let (id,key)=if let Some(id)=device{
-            if !id.starts_with("wasapi-"){return}
+            if !output_id(id){return}
             self.outputs.insert(id.into(),value);
             (id,AUDIO_MS)
         }else{
@@ -128,6 +131,15 @@ impl Book{
             if record.is_empty(){p.overrides.remove(id);}
         }
     }
+    /// A choice made while the disk write ran still needs its own save.
+    pub fn acknowledge(&mut self, saved: &Self) {
+        self.edits.retain(|id, fields| {
+            if let Some(written) = saved.edits.get(id) {
+                fields.retain(|key, value| written.get(key) != Some(value));
+            }
+            !fields.is_empty()
+        });
+    }
     pub fn committed(&mut self){self.edits.clear()}
 }
 
@@ -136,6 +148,27 @@ impl Book{
 mod tests{
     use super::*;
     use crate::{model::Data,storage::Legacy};
+    #[test]
+    fn earlier_receipt_keeps_newer_language_and_reset() {
+        let mut book = Book::default();
+        let changes = book.edits.entry("episode".into()).or_default();
+        changes.insert("language".into(),"fr".into());
+        changes.insert("id".into(),"3".into());
+        changes.insert("delay".into(),"100".into());
+        let saved = book.clone();
+        let changes = book.edits.get_mut("episode").unwrap();
+        changes.insert("language".into(),"de".into());
+        changes.insert("id".into(),String::new());
+        book.acknowledge(&saved);
+        let left = &book.edits["episode"];
+        assert_eq!(left.len(),2);
+        assert_eq!(left["language"],"de");
+        assert_eq!(left["id"],"");
+        let next = book.clone();
+        book.acknowledge(&next);
+        assert!(!book.pending());
+    }
+
     #[test]fn imported_choices_survive_reordered_tracks_and_local_reset(){
         let mut l=Properties::new();
         for (field,v) in [("subtitle_type","INTERNAL"),("subtitle_language","spa"),("subtitle_track_id","sub:2"),("audio_language","eng"),("audio_name","Commentary"),("audio_track_id","4"),("future_key","test")]{

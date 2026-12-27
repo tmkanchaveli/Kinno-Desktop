@@ -53,7 +53,7 @@ impl Lead {
         };
         let plot_font = body(if wide { 15.5 } else { 14.5 });
         let story = if t.description.is_empty() && t.provider == "local" {
-            tr("On this PC").into()
+            tr(kinno_windows::device_text!("On this ")).into()
         } else {
             t.description.clone()
         };

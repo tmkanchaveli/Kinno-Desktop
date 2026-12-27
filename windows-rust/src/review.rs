@@ -5,10 +5,12 @@ use kinno_windows::{focus,model::*,storage::{Result,Store},prefs::Key};
 use serde_json::{Value,json};
 use std::{fs,path::{Path,PathBuf},time::Instant};
 mod hold_input;
-pub struct Review{hold_pointer:Option<hold_input::Pointer>,pub typed_chars:usize,pub query_chars:usize,pub choice:Option<usize>,pointer:std::collections::VecDeque<(u128,&'static str)>,pub art:(usize,usize,usize),pub live:Value,pub scores:Value,dir:PathBuf,requested:Option<String>,start:Instant,jobs:Vec<std::thread::JoinHandle<()>>}
+mod desktop;
+pub struct Review{script:Option<desktop::Script>,hold_pointer:Option<hold_input::Pointer>,pub typed_chars:usize,pub query_chars:usize,pub choice:Option<usize>,pointer:std::collections::VecDeque<(u128,&'static str)>,pub art:(usize,usize,usize),pub live:Value,pub scores:Value,dir:PathBuf,requested:Option<String>,start:Instant,jobs:Vec<std::thread::JoinHandle<()>>}
 impl Review{
-    pub fn new(dir:PathBuf,start:&crate::Start)->Self{Self{hold_pointer:hold_input::Pointer::for_fixture(start),typed_chars:0,query_chars:0,choice:None,pointer:Default::default(),art:(0,0,0),live:Value::Null,scores:Value::Null,dir,requested:None,start:Instant::now(),jobs:Vec::new()}}
-    pub fn hold_input(&self,input:&mut eframe::egui::RawInput,ctx:&Context,player:Option<&crate::Player>){
+    pub fn new(dir:PathBuf,start:&crate::Start)->Self{Self{script:desktop::Script::new(start),hold_pointer:hold_input::Pointer::for_fixture(start),typed_chars:0,query_chars:0,choice:None,pointer:Default::default(),art:(0,0,0),live:Value::Null,scores:Value::Null,dir,requested:None,start:Instant::now(),jobs:Vec::new()}}
+    pub fn hold_input(&mut self,input:&mut eframe::egui::RawInput,ctx:&Context,player:Option<&crate::Player>){
+        if let Some(script)=&mut self.script{script.poll(ctx,input)}
         if let Some(pointer)=&self.hold_pointer{
             if let Some(player)=player{pointer.poll(input,ctx.content_rect(),player)}
             else{pointer.hover(input,ctx.content_rect())}
@@ -20,6 +22,7 @@ impl Review{
         if let Ok(text)=fs::read_to_string(&path)&&fs::remove_file(&path).is_ok()&&!text.chars().any(char::is_control){input.events.push(Event::Paste(text))}
     }
     pub fn tick(&mut self,ctx:&Context,route:&str,store:&Store,video:Option<Value>,ready:bool){
+        if self.script.is_some(){ctx.request_repaint_after(std::time::Duration::from_millis(60));}
         let d=store.data();
         self.jobs.retain(|t|!t.is_finished());
         for event in ctx.input(|i|i.events.clone()){
@@ -114,6 +117,7 @@ impl Review{
         state["state"]["shuffle_choice"]=self.choice.into();
         state["state"]["shuffled"]=d.active().shuffle.values().filter(|s|s.enabled).count().into();
         state["state"]["shuffle_all"]=d.active().shuffle.values().filter(|s|s.enabled&&s.include).count().into();
+        if self.script.is_some(){state["desktop_smoke"]=true.into()}
         let tmp=self.dir.join("writing");
         let _=fs::remove_file(file);
         if fs::write(&tmp,state.to_string()).is_ok(){let _=fs::rename(tmp,self.dir.join(format!("{name}.json")));}

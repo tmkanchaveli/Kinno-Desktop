@@ -194,7 +194,7 @@ impl Player{
                     Event::PointerGone=>point=None,
                     Event::MouseWheel{delta,modifiers,..}=>{
                         let v=if delta.y!=0.{delta.y}else{-delta.x};
-                        if v==0.||modifiers.ctrl{continue}
+                        if v==0.||modifiers.ctrl||modifiers.command{continue}
                         if modifiers.shift||point.is_some_and(|pt|(pt.y-line).abs()<=22.){
                             seek+=v.signum()as f64
                         }else{volume+=v.signum()as f64}
@@ -624,8 +624,12 @@ impl Player{
             line(ui.painter(),rect(key.left(),key.top(),key.width()-80.,key.height()),&name,medium(16.),DIM);
             ui.painter().text(key.right_center()-vec2(6.,0.),Align2::RIGHT_CENTER,at,medium(16.),FG);
             let problem=message.strip_suffix(" Restore the bundled version.").unwrap_or(message);
+            #[cfg(windows)]
             if problem.contains("libmpv-2.dll"){note(ui,problem,FG)}
             else{note(ui,&format!("{problem} Restore libmpv-2.dll from the original Kinno package."),FG)}
+            #[cfg(target_os = "macos")]
+            if problem.contains("Restore the complete app"){note(ui,problem,FG)}
+            else{note(ui,&format!("{problem} Restore the complete Kinno app from the disk image."),FG)}
             let r=slot(ui,70.);
             if click(ui,"check-engine",rect(r.left()+2.,r.top()+10.,158.,48.),"Check again",Icon::Retry,true,Tone::Primary){
                 self.engine_checks=self.engine_checks.saturating_add(1);

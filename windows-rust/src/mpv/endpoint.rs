@@ -2,6 +2,7 @@
 //! Identify it on the playback worker. Never expose its name or raw path.
 use sha2::{Digest,Sha256};
 use windows::Win32::{Media::Audio::{IMMDeviceEnumerator,MMDeviceEnumerator,eMultimedia,eRender},System::Com::{CoInitializeEx,CoUninitialize,CoCreateInstance,CoTaskMemFree,CLSCTX_INPROC_SERVER,COINIT_MULTITHREADED}};
+pub(super) const BACKEND: &str = "wasapi";
 struct Apartment;
 impl Drop for Apartment{
     fn drop(&mut self){

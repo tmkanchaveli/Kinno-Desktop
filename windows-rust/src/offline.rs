@@ -20,7 +20,7 @@ impl Offline{
         let mut act=Act::Idle;
         vertical(ui,"transfers",rect((b.w-w)*0.5,83.,w,b.h-91.),|ui|{
             if let Some((id,_))=&self.confirm&&let Some(item)=p.downloads.iter().find(|i|&i.id==id){
-                caption(ui,"Remove from this PC?");
+                caption(ui,kinno_windows::device_text!("Remove from this ", "?"));
                 note(ui,&format!("{}    {}",item.title,item.caption),FG);
                 note(ui,"The video and any unfinished transfer will be deleted. Your watch progress and Library stay here.",DIM);
                 let r=slot(ui,54.);

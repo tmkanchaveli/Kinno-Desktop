@@ -205,6 +205,11 @@ impl Tracking {
             return Err("Invalid playback percentage.".into());
         }
         if let Action::Scrobble(phase, percent) = action {
+            // Trakt rejects stops below 1% with HTTP 422. Keep the local bookmark
+            // without blocking later reports or rounding up the viewing time.
+            if p == Trakt && phase == Phase::Stop && percent < 1. {
+                return Ok(());
+            }
             if p == AniList {
                 if phase != Phase::Stop || percent < 80. {
                     return Ok(());

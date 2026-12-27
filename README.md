@@ -2,25 +2,24 @@
 
 Kinno is a native Windows media player built in Rust with libmpv. Browse networks and genres, pick an episode and source, and keep playback progress separate for each viewer.
 
-## Install Kinno 1.2.0
+## Install Kinno 1.3.0
 
-[Download Kinno for Windows x64](https://github.com/tmkanchaveli/Kinno-Desktop/releases/download/v1.2.0/Kinno-1.2.0-Windows-x64-Setup.exe) · [Release notes and checksums](https://github.com/tmkanchaveli/Kinno-Desktop/releases/tag/v1.2.0)
+[Download Kinno for Windows x64](https://github.com/tmkanchaveli/Kinno-Desktop/releases/download/v1.3.0/Kinno-1.3.0-Windows-x64-Setup.exe) · [Release notes and checksums](https://github.com/tmkanchaveli/Kinno-Desktop/releases/tag/v1.3.0)
 
-Close Kinno and run Setup on Windows 10 or 11. It supports a fresh installation or an upgrade from 1.1.59. Setup needs an internet connection and administrator permission to install the player, libmpv and any missing Microsoft Visual C++ runtime. The installer is unsigned, so Windows may show an unknown publisher warning.
+Close Kinno and run Setup on Windows 10 or 11. It supports a fresh installation or an upgrade from 1.2.0. Setup needs an internet connection and administrator permission to install the player, libmpv and any missing Microsoft Visual C++ runtime. The installer is unsigned, so Windows may show an unknown publisher warning.
 
 Open **Kinno** from the Start menu or desktop. The installer includes the default Kinno sign-in service. To refresh a linked Trakt account, select Trakt for your profile’s progress, then go to **Menu → History → Refresh from Trakt**. Sending watch activity back to Trakt is a separate choice.
 
-## What's new in 1.2.0
+## What's new in 1.3.0
 
-- Choose a profile from the new portrait grid. Open the menu next to the Kinno logo to reach Explore, History, Downloads, Live TV and Sports.
-- Home shows rankings on Top 10 movie and series rows. Networks, Featured and Genres keep their places. Services, Franchises, Decades and the second genre collection are available in Library.
-- Page through rows with the arrow buttons or keyboard. Kinno now loads posters for Trakt recommendations that arrive without artwork links in the usual format.
-- Filter Explore by catalog or type. Badges identify movies and series on the artwork. Switching lists while images are loading now leaves fewer old requests in the way.
-- Search and catalog rows show one card when providers list the same movie or series under different verified IDs. Remakes and unrelated titles with the same name stay separate. A conflicting recommendation no longer takes down the rest of **More like this**.
-- Details shows a shorter banner, cast portraits and directing and writing credits when available. The toolbar stays transparent as you scroll through Home and Details.
-- Find playback, language and navigation preferences in Quick settings, or press **Ctrl+F** in Settings to search.
-- Continue Watching and Trakt handle rewatches, episode matching and upcoming premieres. Kinno can recover from expired stream links, play trailers in the app and match subtitles to dialogue.
-- An unattended autoplay prompt helps prevent overnight playback. Optional background downloads keep running in the Windows tray.
+- Kinno saves progress in the background while you watch. Closing the player or switching viewers still finishes pending saves.
+- Trakt can match episodes across verified catalog IDs. If a history refresh stops halfway, the last complete history stays available while you retry. Stops below 1% keep your place locally without holding up later Trakt updates.
+- Stream recovery tries a backup when available and limits retries. Switching sources keeps your place.
+- Home prepares more artwork together so posters fill in sooner during scrolling.
+
+### If Trakt updates are waiting
+
+Open **Settings → Watch trackers → Trakt → Review changes**. Check the episode and position before sending a saved change. Discarding a waiting report keeps the local viewing progress. After an interrupted send, check Trakt before retrying to avoid a duplicate.
 
 The [Google TV app](https://github.com/tmkanchaveli/Kinno) has its own repository.
 
@@ -34,7 +33,9 @@ cargo test --locked --lib --bin kinno
 cargo build --locked --release --bin kinno
 ```
 
-The executable is `windows-rust\target\release\kinno.exe` with Cargo's default target directory. The 12 files under `composeApp` are shared artwork and logo inputs. Keep them at their current paths. The Rust build uses no Gradle or JVM.
+With Cargo's default target directory, the executable is `windows-rust\target\release\kinno.exe`. All artwork and logo inputs ship in `windows-rust\assets`. You can build the app without Gradle, a JVM or a separate Compose checkout.
+
+This repository covers Windows and its tests. Separate platform packaging and local diagnostics are excluded.
 
 ### Playback and sign-in
 

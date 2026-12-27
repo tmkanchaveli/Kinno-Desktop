@@ -8,7 +8,7 @@ impl Group {
     pub const ALL:[Self;8]=[Self::Quick,Self::Tracks,Self::Playback,Self::Home,Self::Sources,Self::Metadata,Self::Services,Self::Pc];
     pub fn label(self)->&'static str{match self{
         Self::Quick=>"Quick settings",Self::Tracks=>"Audio & captions",Self::Playback=>"Playback",
-        Self::Home=>"Home & library",Self::Sources=>"Sources",Self::Metadata=>"Title information",Self::Services=>"Services",Self::Pc=>"This PC"
+        Self::Home=>"Home & library",Self::Sources=>"Sources",Self::Metadata=>"Title information",Self::Services=>"Services",Self::Pc=>crate::device_text!("This ")
     }}
 }
 pub type Choice=(&'static str,&'static str);
@@ -21,7 +21,7 @@ pub struct Spec{
     pub aliases:&'static str,pub group:Group,pub kind:Kind,
 }
 macro_rules! preferences {
-    ($($name:ident : $group:ident, $key:literal, $title:literal, $help:literal, $default:literal, $aliases:literal, $kind:expr;)+)=>{
+    ($($name:ident : $group:ident, $key:literal, $title:literal, $help:expr, $default:literal, $aliases:literal, $kind:expr;)+)=>{
         #[derive(Debug,Copy,Clone,PartialEq,Eq,Hash)]
         pub enum Key{$($name,)+}
         impl Key{
@@ -32,8 +32,8 @@ macro_rules! preferences {
         }
     }
 }
-const LANG_OFF:&[Choice]=&[("none","Off"),("device","Windows language"),("forced","Forced only")];
-const LANG_AUDIO:&[Choice]=&[("device","Windows language"),("original","Original"),("default","File default")];
+const LANG_OFF:&[Choice]=&[("none","Off"),("device",if cfg!(windows) { "Windows language" } else { "Mac language" }),("forced","Forced only")];
+const LANG_AUDIO:&[Choice]=&[("device",if cfg!(windows) { "Windows language" } else { "Mac language" }),("original","Original"),("default","File default")];
 const LANG_SECOND:&[Choice]=&[("","No preference")];
 const POSTER_SCREENS:&[Choice]=&[("home","Home"),("continue_watching","Continue Watching"),("collections","Collections"),("library","Library"),("search","Search"),("details","Title details")];
 const SKIP_CHOICES:&[Choice]=&[("recap","Recaps"),("intro","Intros"),("outro","Outros"),("movie-credits","Movie credits")];
@@ -56,7 +56,7 @@ preferences!{
     Sports:Home,"kinno_sports_enabled","Show Sports","In the main menu","true","sport scores games tab hide",Switch;
     SubFallback:Tracks,"secondary_preferred_subtitle_language","Second subtitle language","If your first choice is missing","","subtitle fallback secondary language captions",Language(LANG_SECOND);
     AudioFallback:Tracks,"secondary_preferred_audio_language","Second audio language","If your first choice is missing","","audio secondary fallback language",Language(LANG_SECOND);
-    RememberDelay:Tracks,"remember_audio_delay_per_device","Remember audio delay","Keep separate timing for each Windows sound output","true","sync device audio lag delay bluetooth speakers headphones",Switch;
+    RememberDelay:Tracks,"remember_audio_delay_per_device","Remember audio delay",if cfg!(windows) { "Keep separate timing for each Windows sound output" } else { "Keep separate timing for each Mac audio output" },"true","sync device audio lag delay bluetooth speakers headphones",Switch;
     AutoSync:Tracks,"preferred_subtitle_auto_sync_on_start","Sync captions on start","Match subtitles to a text track or dialogue","true","autosync automatic captions subtitles timing alignment dialogue",Switch;
     FlexibleSync:Tracks,"auto_sync_aggressive_mode","Allow partial matches","Match timing even if some lines are missing","true","aggressive subtitle sync timing autosync captions",Switch;
     SyncTolerance:Tracks,"auto_sync_tolerance_ms","Ignore small timing gaps","Keep original timing within this range","0","auto sync subtitle tolerance delay milliseconds sync captions",Pick(&[("0","Exact"),("100","100 ms"),("200","200 ms"),("300","300 ms"),("400","400 ms"),("500","500 ms")]);
@@ -153,14 +153,14 @@ preferences!{
     ScoreAudience:Metadata,"mdblist_use_audience","Audience score","Rotten Tomatoes · percentage","true","ratings mdblist audience",Switch;
     ScoreAnime:Metadata,"mdblist_use_mal","MyAnimeList score","Out of 10","true","ratings mdblist mal",Switch;
     PosterScreens:Metadata,"custom_poster_enabled_screens","Custom poster locations","Choose where to use your poster service","[\"collections\",\"continue_watching\",\"details\",\"home\",\"library\",\"search\"]","custom poster artwork screens coverage",Checks(POSTER_SCREENS);
-    Activity:Pc,"discord_activity_enabled","Share activity on Discord","Share titles for every profile on this PC","false","discord rich presence sharing privacy watching status",Switch;
+    Activity:Pc,"discord_activity_enabled","Share activity on Discord",crate::device_text!("Share titles for every profile on this "),"false","discord rich presence sharing privacy watching status",Switch;
     Volume:Pc,"windows_volume","Player volume","For all profiles","100","audio sound output level loud",Number(0,200,5,"%");
     Remember:Pc,"remember_last_profile","Remember profile","Skip profile choice at startup","false","last user startup default profile",Switch;
-    Tray:Pc,"windows_download_tray","Keep downloads running","When I close Kinno during a download, move it to the system tray","false","background notifications minimize exit windows taskbar",Switch;
+    Tray:Pc,"windows_download_tray","Keep downloads running",if cfg!(windows) { "When I close Kinno during a download, move it to the system tray" } else { "When I close Kinno during a download, minimize it to the Dock" },"false","background notifications minimize exit windows taskbar",Switch;
     Updates:Pc,"windows_updates","Check for updates automatically","Look for new Kinno releases on GitHub and ask before installing","true","update upgrade github windows version",Switch;
-    Scale:Pc,"windows_zoom","Interface size","Scale text and controls on this PC","100","accessibility zoom text size display font dpi",Pick(&[("100","100%"),("110","110%"),("125","125%"),("150","150%")]);
-    Motion:Pc,"windows_no_motion","Reduce motion","Stop transitions and smooth scrolling on this PC","false","accessibility animations movement",Switch;
-    Contrast:Pc,"windows_contrast","High contrast","Increase text and focus contrast on this PC","false","accessibility high contrast visibility",Switch;
+    Scale:Pc,"windows_zoom","Interface size",crate::device_text!("Scale text and controls on this "),"100","accessibility zoom text size display font dpi",Pick(&[("100","100%"),("110","110%"),("125","125%"),("150","150%")]);
+    Motion:Pc,"windows_no_motion","Reduce motion",crate::device_text!("Stop transitions and smooth scrolling on this "),"false","accessibility animations movement",Switch;
+    Contrast:Pc,"windows_contrast","High contrast",crate::device_text!("Increase text and focus contrast on this "),"false","accessibility high contrast visibility",Switch;
 }
 use Key::*;
 pub const QUICK:&[Key]=&[Subtitles,Audio,Next,Selection,Live,Sports];
@@ -354,6 +354,12 @@ pub fn names(raw:&str)->Option<std::collections::BTreeSet<String>>{
     let list=serde_json::from_str::<std::collections::BTreeSet<String>>(raw).ok()?;
     (list.len()<=512&&list.iter().all(|n|!n.trim().is_empty()&&n.len()<=512&&!n.chars().any(char::is_control))).then_some(list)
 }
+#[cfg(target_os = "macos")]
+pub fn system_language() -> String {
+    objc2_foundation::NSLocale::preferredLanguages()
+        .firstObject().map(|language| language.to_string()).unwrap_or_default()
+}
+#[cfg(windows)]
 pub fn system_language()->String{
     let mut buf=[0u16;85];
     // SAFETY: the Windows locale name API writes at most the supplied length.

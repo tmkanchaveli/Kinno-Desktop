@@ -1,4 +1,4 @@
-//! Device-wide Windows update state. Checking never downloads the installer.
+//! Device-wide desktop update state. Checking never downloads the installer.
 //! Only a separate decision on About can launch the checked setup program.
 use crate::{nav::Page, offline, platform, widgets::*};
 use eframe::egui::*;
@@ -117,6 +117,17 @@ impl Update {
             }
             Step::Verifying(job, _) => job.poll().map(|result| match result {
                 Ok(file) if !net::isolated() && self.scheduled => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        match std::process::Command::new("/usr/bin/open").arg(file.path()).status() {
+                            Ok(status) if status.success() => {
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                                Step::Idle
+                            }
+                            _ => Step::Failed("Couldn't open the disk image.".into()),
+                        }
+                    }
+                    #[cfg(windows)]
                     // Burn runs unelevated first and asks Windows for consent itself.
                     // Retain the file and directory locks until CreateProcess returns.
                     match std::process::Command::new(file.path())
@@ -133,7 +144,7 @@ impl Update {
                     }
                 }
                 Ok(_) => {
-                    Step::Failed("Install updates from the Windows installation of Kinno.".into())
+                    Step::Failed(if cfg!(windows) { "Install updates from the Windows installation of Kinno." } else { "Open Kinno from Applications to install updates." }.into())
                 }
                 Err(e) => Step::Failed(e),
             }),
@@ -171,7 +182,7 @@ impl Update {
                     ui,
                     match self.step {
                         Step::Checking(..) => "Checking GitHub for updates…",
-                        Step::Downloading(_) => "Downloading and checking the Windows installer…",
+                        Step::Downloading(_) => if cfg!(windows) { "Downloading and checking the Windows installer…" } else { "Downloading and checking the disk image…" },
                         _ => "Rechecking the installer…",
                     },
                     FG,
@@ -234,8 +245,9 @@ impl Update {
                 note(
                     ui,
                     &format!(
-                        "Kinno {} is ready. Setup will ask for Windows permission.",
-                        v.version()
+                        "Kinno {} is ready. {}",
+                        v.version(), if cfg!(windows) { "Setup will ask for Windows permission." }
+                        else { "Open the disk image and drag Kinno into Applications." }
                     ),
                     FG,
                 );
@@ -248,7 +260,7 @@ impl Update {
                     ui,
                     "install-update",
                     rect(r.left(), r.top(), 196., 44.),
-                    "Install and close",
+                    if cfg!(windows) { "Install and close" } else { "Open and close Kinno" },
                     Tone::Primary,
                 ) {
                     let ready = v.clone();

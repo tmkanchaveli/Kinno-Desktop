@@ -19,6 +19,7 @@ pub(super) fn message(code: i32, status: Option<u16>) -> String {
         let reason = match http {
             401 | 410 => "This link may have expired. Choose a fresh source.",
             404 => "This video was not found. Choose another source.",
+            408 => "The server timed out. Retry or choose another source.",
             429 => "Too many requests. Wait a moment before retrying.",
             500..=599 => "The server is unavailable. Try again later or choose another source.",
             _ => "The server refused playback. Choose another source.",

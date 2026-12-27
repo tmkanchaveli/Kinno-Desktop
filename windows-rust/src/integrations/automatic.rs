@@ -115,7 +115,7 @@ fn ready(p: &Profile, provider: Provider) -> Option<u64> {
     actions::can_send(p, provider, change).ok()?;
     Some(change.at_ms)
 }
-/// Call only inside Store::edit. Dispatch the returned job after durable
+/// Call only inside a store transaction. Dispatch the job after durable
 /// reservation. Failure or interrupted acknowledgement requires review.
 pub fn reserve_automatic(p: &mut Profile, provider: Provider) -> Result<Job> {
     if ready(p, provider).is_none() {

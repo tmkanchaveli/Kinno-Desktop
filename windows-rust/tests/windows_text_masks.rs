@@ -1,4 +1,4 @@
-use kinno_windows::translation::windows_text::{Mask, needs_shaping, rasterize};
+use kinno_windows::translation::native_text::{Mask, needs_shaping, rasterize};
 
 const SAMPLES: [(&str, &str, &str, bool); 6] = [
     (
@@ -15,8 +15,10 @@ const SAMPLES: [(&str, &str, &str, bool); 6] = [
 ];
 
 fn mask(s: &str, weight: u16, px: f32, width: u32, lines: usize) -> Mask {
-    let m = rasterize(s, weight, px, width, lines)
-        .expect("available Windows shaping and font coverage");
+    let m = rasterize(s, weight, px, width, lines).unwrap_or_else(|| {
+        let sample: String = s.chars().take(24).collect();
+        panic!("Native shaping failed for {sample:?} at {px}px, width {width}, {lines} lines")
+    });
     assert!((1..=width).contains(&m.width) && (1..=4096).contains(&m.height));
     assert_eq!(m.alpha.len(), m.width as usize * m.height as usize);
     assert!(m.alpha.len() <= 4 * 1024 * 1024);
@@ -126,6 +128,17 @@ fn bad_dimensions_and_unsupported_glyphs_do_not_create_textures() {
     let big = mask("景", 999, 256., 8192, 128);
     assert!(!big.clipped);
     assert!(rasterize("日本語", 400, 28., 1, 1).is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn core_text_ignores_noncharacters_in_all_unicode_planes() {
+    let endings = (0..=16).flat_map(|plane| [0xfffe, 0xffff].map(|low| (plane << 16) | low));
+    for code in (0xfdd0..=0xfdef).chain(endings) {
+        let label = char::from_u32(code).unwrap().to_string();
+        assert!(rasterize(&label, 400, 20., 200, 1).is_none(), "U+{code:04X}");
+    }
+    assert!(rasterize("字幕", 400, 20., 200, 1).is_some());
 }
 
 #[test]

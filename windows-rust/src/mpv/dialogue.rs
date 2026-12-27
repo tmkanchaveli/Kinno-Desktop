@@ -161,7 +161,7 @@ mod tests {
             args.extend([("vo", "null".into()), ("ao", "null".into())]);
             let core = Core::init(api.clone(), &args, None).unwrap();
             let (tx, rx) = mpsc::channel();
-            let state = Arc::new(Mutex::new(Snapshot::default()));
+            let state = SharedSnapshot::default();
             let flags = Arc::new(Flags::default());
             let source = dir.join(clip).to_str().unwrap().to_owned();
             let (play, mirror, stop) = (core.clone(), state.clone(), flags.clone());

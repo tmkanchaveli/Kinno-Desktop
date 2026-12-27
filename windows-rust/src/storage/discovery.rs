@@ -32,9 +32,8 @@ fn valid(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
 }
 fn safe(path: &Path, dir: bool) -> Result<()> {
-    use std::os::windows::fs::MetadataExt;
     let info = path.symlink_metadata().map_err(|_| UNSAFE)?;
-    if info.file_attributes() & 0x400 != 0
+    if super::linked(&info)
         || (if dir {
             !info.is_dir()
         } else {
@@ -488,7 +487,6 @@ mod tests {
 // The saved session is skipped. Return only counts and presence flags, never settings or media.
 pub fn receipt_status() -> Result<serde_json::Value> {
     use serde::de::IgnoredAny;
-    use std::os::windows::fs::MetadataExt;
     #[derive(Deserialize)]
     struct Saved {
         active_slot: u8,
@@ -538,7 +536,7 @@ pub fn receipt_status() -> Result<serde_json::Value> {
     }
     let file = root.join(ACCOUNTS);
     let info = file.symlink_metadata().map_err(|_| UNSAFE)?;
-    if info.file_attributes() & 0x400 != 0 || !info.is_file() {
+    if super::linked(&info) || !info.is_file() {
         return Err(UNSAFE.into());
     }
     let mut raw = unprotect(&bounded(&file)?)?;
@@ -582,7 +580,6 @@ pub fn receipt_status() -> Result<serde_json::Value> {
 /// settings values or media are included in the comparison or its report.
 pub fn provider_status(inspect_missing: bool, prepare: bool) -> Result<serde_json::Value> {
     use serde::de::IgnoredAny;
-    use std::os::windows::fs::MetadataExt;
     #[derive(Deserialize)]
     struct Saved {
         active_slot: u8,
@@ -626,7 +623,7 @@ pub fn provider_status(inspect_missing: bool, prepare: bool) -> Result<serde_jso
     safe(&old, true)?;
     let file = root.join(ACCOUNTS);
     let info = file.symlink_metadata().map_err(|_| UNSAFE)?;
-    if info.file_attributes() & 0x400 != 0 || !info.is_file() {
+    if super::linked(&info) || !info.is_file() {
         return Err(UNSAFE.into());
     }
     let mut raw = unprotect(&bounded(&file)?)?;

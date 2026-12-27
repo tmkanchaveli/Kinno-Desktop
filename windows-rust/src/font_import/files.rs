@@ -5,9 +5,14 @@ use ring::rand::{SecureRandom, SystemRandom};
 use std::{
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Read, Seek, Write},
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
-    path::{Component, Path, PathBuf, Prefix},
+    path::{Path, PathBuf},
 };
+#[cfg(windows)]
+use std::{
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    path::{Component, Prefix},
+};
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
@@ -20,16 +25,22 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 const PRIVATE: &str = "caption-fonts";
-const UNSAFE_PATH: &str = "Use an ordinary file on this PC, outside the private font folder.";
+#[cfg(target_os = "macos")]
+const UNSAFE_PATH: &str = "Use an ordinary local file outside the private font folder.";
+#[cfg(windows)]
+const UNSAFE_PATH: &str = crate::device_text!("Use an ordinary file on this ", ", outside the private font folder.");
 const COLLISION: &str =
     "A different or damaged copy already exists. Check the private font folder.";
+#[cfg(windows)]
 const UNSUITABLE: u32 = FILE_ATTRIBUTE_REPARSE_POINT
     | FILE_ATTRIBUTE_DEVICE
     | FILE_ATTRIBUTE_OFFLINE
     | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
     | FILE_ATTRIBUTE_RECALL_ON_OPEN;
+#[cfg(windows)]
 type Identity = (u32, u32, u32);
 
+#[cfg(windows)]
 fn identity(f: &File, directory: bool) -> Result<Identity> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the borrowed file remains open and the output is one writable structure.
@@ -47,6 +58,7 @@ fn identity(f: &File, directory: bool) -> Result<Identity> {
     ))
 }
 
+#[cfg(windows)]
 fn discard(f: &File, value: bool) -> Result<()> {
     let flag = FILE_DISPOSITION_INFO { DeleteFile: value };
     // SAFETY: DELETE-capable handle and input sized for FileDispositionInfo.
@@ -64,6 +76,7 @@ fn discard(f: &File, value: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn component(name: &str) -> bool {
     if name.is_empty()
         || name.ends_with([' ', '.'])
@@ -93,6 +106,7 @@ fn component(name: &str) -> bool {
     })
 }
 
+#[cfg(windows)]
 fn local(path: &Path) -> Result<()> {
     let drive = match path.components().next() {
         Some(Component::Prefix(p)) => match p.kind() {
@@ -119,6 +133,7 @@ fn local(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn directory(path: &Path, delete: bool) -> Result<File> {
     let f = OpenOptions::new()
         .read(true)
@@ -130,6 +145,46 @@ fn directory(path: &Path, delete: bool) -> Result<File> {
     identity(&f, true)?;
     Ok(f)
 }
+
+#[cfg(target_os = "macos")]
+mod darwin {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    pub(super) type Identity = (u64, u64, u32);
+    pub(super) fn identity(f: &File, directory: bool) -> Result<Identity> {
+        let meta = f.metadata().map_err(|_| IO)?;
+        if !(if directory { meta.is_dir() } else { meta.is_file() && meta.nlink() == 1 }) {
+            return Err(UNSAFE_PATH.into());
+        }
+        Ok((meta.dev(), meta.ino(), meta.mode()))
+    }
+    pub(super) fn local(path: &Path) -> Result<()> {
+        if !crate::macos::disk_path(path) { return Err(UNSAFE_PATH.into()) }
+        Ok(())
+    }
+    pub(super) fn directory(path: &Path, _: bool) -> Result<File> {
+        crate::macos::open_local(path, true).map_err(|_| UNSAFE_PATH.into())
+    }
+    pub(super) fn reader(path: &Path) -> Result<File> {
+        crate::macos::open_local(path, false).map_err(|_| UNSAFE_PATH.into())
+    }
+    pub(super) fn create(path: &Path) -> std::io::Result<File> {
+        OpenOptions::new().read(true).write(true).create_new(true)
+            .mode(0o600).custom_flags(libc::O_NOFOLLOW_ANY).open(path)
+    }
+    impl Drop for Playback {
+        fn drop(&mut self) {
+            if let Ok(f) = reader(&self.path)
+                && identity(&f, false).ok() == Some(self.id)
+            {
+                let _ = crate::macos::remove_owned(&self.path, &f, false);
+            }
+            let _ = crate::macos::remove_owned(&self.dir.path, &self.lease, true);
+        }
+    }
+}
+#[cfg(target_os = "macos")]
+use darwin::*;
 
 pub(super) struct Directory {
     path: PathBuf,
@@ -145,6 +200,7 @@ impl Directory {
         let pins = parents
             .into_iter()
             .rev()
+            .filter(|p| cfg!(windows) || p.file_name().is_some())
             .map(|p| directory(p, false))
             .collect::<Result<_>>()?;
         Ok(Self {
@@ -176,6 +232,7 @@ impl Directory {
     }
 }
 
+#[cfg(windows)]
 fn reader(path: &Path) -> Result<File> {
     let f = OpenOptions::new()
         .read(true)
@@ -214,6 +271,7 @@ pub(super) fn input(path: &Path, max: usize) -> Result<Vec<u8>> {
     contents(&mut reader(path)?, max)
 }
 
+#[cfg(windows)]
 fn create(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
         .read(true)
@@ -229,6 +287,7 @@ fn write_verified(f: &mut File, bytes: &[u8]) -> Result<Identity> {
     let id = identity(f, false)?;
     // Windows reports zero links while delete-on-close is pending. Check
     // the new handle first, then again after publishing without reopening.
+    #[cfg(windows)]
     discard(f, true)?;
     f.write_all(bytes)
         .and_then(|_| f.sync_all())
@@ -243,6 +302,8 @@ fn write_verified(f: &mut File, bytes: &[u8]) -> Result<Identity> {
 /// The reserved immutable digest path doubles as the stage. Exclusive
 /// ownership avoids a path-based delete after a rename or a failed save.
 pub(super) struct Reservation {
+    #[cfg(target_os = "macos")]
+    path: PathBuf,
     file: File,
     _dir: Directory,
     owned: bool,
@@ -255,6 +316,8 @@ impl Reservation {
             Ok(file) => {
                 let mut item = Self {
                     file,
+                    #[cfg(target_os = "macos")]
+                    path,
                     _dir: dir,
                     owned: true,
                 };
@@ -271,6 +334,8 @@ impl Reservation {
                 }
                 Ok(Self {
                     file,
+                    #[cfg(target_os = "macos")]
+                    path,
                     _dir: dir,
                     owned: false,
                 })
@@ -280,7 +345,12 @@ impl Reservation {
     }
     pub(super) fn publish(&self) -> Result<()> {
         if self.owned {
+            #[cfg(windows)]
             discard(&self.file, false)?;
+            #[cfg(target_os = "macos")]
+            if identity(&reader(&self.path)?, false)? != identity(&self.file, false)? {
+                return Err(IO.into());
+            }
         }
         identity(&self.file, false)?;
         Ok(())
@@ -292,7 +362,10 @@ impl Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         if self.owned {
+            #[cfg(windows)]
             let _ = discard(&self.file, true);
+            #[cfg(target_os = "macos")]
+            let _ = crate::macos::remove_owned(&self.path, &self.file, false);
         }
     }
 }
@@ -329,7 +402,10 @@ impl Playback {
             id: (0, 0, 0),
         };
         let mut writer = create(&active.path).map_err(|_| IO)?;
+        #[cfg(target_os = "macos")]
+        { active.id = identity(&writer, false)?; }
         active.id = write_verified(&mut writer, bytes)?;
+        #[cfg(windows)]
         discard(&writer, false)?;
         drop(writer);
         // mpv's CRT may not share DELETE. Hold a read-only pin during playback.
@@ -344,6 +420,7 @@ impl Playback {
         Ok(active)
     }
 }
+#[cfg(windows)]
 impl Drop for Playback {
     fn drop(&mut self) {
         drop(self.reader.take());
@@ -382,6 +459,7 @@ impl Drop for Playback {
 
 #[cfg(test)]
 #[test]
+#[cfg(windows)]
 fn device_aliases_rejected_before_open() {
     for name in [
         "NUL.ttf",

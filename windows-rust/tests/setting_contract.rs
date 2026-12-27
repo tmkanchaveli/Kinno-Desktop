@@ -1,4 +1,6 @@
-use std::{fs,os::windows::fs::OpenOptionsExt};
+use std::fs;
+#[path = "support/deny_save.rs"]
+mod test_store;
 use kinno_windows::{prefs::{Key,Kind},storage::Store};
 #[test]
 fn every_editor_roundtrips_and_resets_without_mutating_other_profiles(){
@@ -36,10 +38,10 @@ fn every_editor_roundtrips_and_resets_without_mutating_other_profiles(){
             Kind::Providers=>r#"["One","Two"]"#.into(),
             Kind::Pattern=>"(?i)1080p".into(),
         };
-        // Real Windows sharing violation. A failed change must never be
+        // Real file publication failure. A failed change must never be
         // published in memory, to a new reader, or to the other viewer.
         let before=fs::read(&file).unwrap();
-        let lock=fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap();
+        let lock=test_store::deny_save(&file);
         assert!(store.edit(|d|key.set(d,Some(&value))).is_err(), "{key:?}");
         assert_eq!(fs::read(&file).unwrap(),before);
         assert_eq!(key.value(store.data()),spec.default);
@@ -53,7 +55,7 @@ fn every_editor_roundtrips_and_resets_without_mutating_other_profiles(){
         next.edit(|d|d.switch(1)).unwrap();
         assert_eq!(key.value(next.data()),value);
         let before=fs::read(&file).unwrap();
-        let lock=fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap();
+        let lock=test_store::deny_save(&file);
         assert!(next.edit(|d|key.set(d,None)).is_err(), "{key:?}");
         assert_eq!(key.value(next.data()),value);
         assert_eq!(fs::read(&file).unwrap(),before);

@@ -26,8 +26,8 @@ impl Forms{
                     if text_button(ui,"cancel-import",rect(r.left(),r.top(),128.,46.),"Cancel",Tone::Neutral){result=Act::Back}
                     return
                 }
-                caption(ui,"From a copy of the previous Windows data");
-                note(ui,"Choose a separate folder of copied preferences from this Windows account. Include the downloads folder for offline videos. Start with a fresh preview folder. You can bring the same copy back later to fill in missing videos.",DIM);
+                caption(ui,if cfg!(windows) { "From a copy of the previous Windows data" } else { "From a copy of desktop preferences" });
+                note(ui,if cfg!(windows) { "Choose a separate folder of copied preferences from this Windows account. Include the downloads folder for offline videos. Start with a fresh preview folder. You can bring the same copy back later to fill in missing videos." } else { "Choose a separate copy of unencrypted desktop preferences. Include the downloads folder to recover offline videos. Windows account encryption cannot be opened on a Mac." },DIM);
                 let r=slot(ui,60.);
                 edit_line(ui,"copy",r.shrink2(vec2(0.,6.)),&mut self.copy,"Full path to the copied folder",false,false);
                 let r=slot(ui,64.);

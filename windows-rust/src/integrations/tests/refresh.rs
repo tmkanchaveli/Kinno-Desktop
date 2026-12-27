@@ -859,8 +859,7 @@ fn kinno_fallback_requires_independent_account_and_profile_consent() {
 
 #[test]
 fn imported_settings_and_hidden_rows_survive_restart_and_reject_locked_updates() {
-    use std::fs::{self, OpenOptions};
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::fs;
     let temp = tempfile::tempdir().unwrap();
     let old = temp.path().join("copied");
     let root = temp.path().join("private");
@@ -890,12 +889,8 @@ fn imported_settings_and_hidden_rows_survive_restart_and_reject_locked_updates()
         .unwrap();
     let path = root.join("kinno.state");
     let bytes = fs::read(&path).unwrap();
-    assert!(bytes.starts_with(b"dpapi:v1:") && !bytes.windows(11).any(|w| w == b"unit-access"));
-    let lock = OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(&path)
-        .unwrap();
+    assert!(bytes.starts_with(crate::storage::PREFIX) && !bytes.windows(11).any(|w| w == b"unit-access"));
+    let lock = crate::test_store::deny_save(&path);
     let hide = |d: &mut crate::model::Data| lists::hide(d.active_mut(), "mdblist:list:23");
     assert!(store.edit(hide).is_err());
     assert_eq!(fs::read(&path).unwrap(), bytes);

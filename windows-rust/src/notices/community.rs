@@ -71,12 +71,12 @@ pub const CREDITS: &[Credit] = &[
     },
     Credit {
         title: "mpv / libmpv",
-        detail: "Windows playback engine. See the local package notices for copyright and licence texts.",
+        detail: if cfg!(windows) { "Windows playback engine. See the local package notices for copyright and licence texts." } else { "macOS playback engine. See the local package notices for copyright and licence texts." },
         url: "https://github.com/mpv-player/mpv",
     },
     Credit {
         title: "yt-dlp",
-        detail: "Optional helper for YouTube trailers. Kinno downloads the Windows executable from the yt-dlp project only when you choose Download and play.",
+        detail: if cfg!(windows) { "Optional helper for YouTube trailers. Kinno downloads the Windows executable from the yt-dlp project only when you choose Download and play." } else { "Optional helper for YouTube trailers. Kinno downloads the macOS executable from the yt-dlp project only when you choose Download and play." },
         url: "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12",
     },
     Credit {

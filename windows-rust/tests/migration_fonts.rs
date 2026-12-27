@@ -8,12 +8,16 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
-    fs::{self, OpenOptions},
-    os::windows::fs::OpenOptionsExt,
+    fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 use tempfile::tempdir;
+#[cfg(windows)]
+use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+#[cfg(target_os = "macos")]
+#[path = "support/deny_save.rs"]
+mod test_store;
 
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.ttf");
@@ -135,6 +139,9 @@ fn rollback_on_failed_save_and_retry() {
     let root = store.root().to_owned();
     let state = root.join("kinno.state");
     let prior = fs::read(&state).unwrap();
+    #[cfg(target_os = "macos")]
+    let lock = test_store::deny_save(&state);
+    #[cfg(windows)]
     let lock = OpenOptions::new()
         .read(true)
         .share_mode(0)
@@ -268,6 +275,7 @@ fn malformed_and_oversize_inputs_do_not_create_candidates() {
     assert_eq!(fonts::preview(root, &p, &font.id).unwrap().len(), MAX_BYTES);
 }
 
+#[cfg(windows)]
 #[test]
 fn locked_files_hardlinks_and_content_collisions_fail_closed() {
     let tmp = tempdir().unwrap();
@@ -309,6 +317,7 @@ fn locked_files_hardlinks_and_content_collisions_fail_closed() {
     assert_eq!(fs::read(&single).unwrap(), REGULAR);
 }
 
+#[cfg(windows)]
 #[test]
 fn rejects_junction_in_source_or_private_directory() {
     use std::{os::windows::process::CommandExt, process::Command};

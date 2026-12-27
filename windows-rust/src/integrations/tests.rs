@@ -7,6 +7,7 @@ mod plugins;
 mod refresh;
 mod tracking;
 mod trakt37;
+mod trakt49;
 use crate::storage::Store;
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -418,7 +419,7 @@ fn queue_persists_reservation_and_prevents_replaying_ambiguous_writes() {
         .unwrap();
     let job = store.edit(|d| Job::send(d.active_mut(), Trakt)).unwrap();
     let bytes = std::fs::read(dir.path().join("kinno.state")).unwrap();
-    assert!(bytes.starts_with(b"dpapi:v1:") && !bytes.windows(11).any(|w| w == b"unit-access"));
+    assert!(bytes.starts_with(crate::storage::PREFIX) && !bytes.windows(11).any(|w| w == b"unit-access"));
     let reply = s.run(job).unwrap();
     assert!(matches!(
         store.edit(|d| reply.apply(d.active_mut())).unwrap(),

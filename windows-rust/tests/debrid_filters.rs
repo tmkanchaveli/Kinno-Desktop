@@ -544,17 +544,12 @@ fn stale_undo_fails_for_another_viewer_connection_and_locked_profile() {
 }
 #[test]
 fn denied_save_does_not_publish_changes_and_reopened_store_disallows_old_undo() {
-    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
     let tmp = tempfile::tempdir().unwrap();
     let mut store = Store::open(tmp.path()).unwrap();
     let undo = store
         .edit(|d| filters::apply(d.active_mut(), Edit::PerResolution(1)))
         .unwrap();
-    let lock = OpenOptions::new()
-        .read(true)
-        .share_mode(1)
-        .open(tmp.path().join("kinno.state"))
-        .unwrap();
+    let lock = test_store::deny_save(tmp.path().join("kinno.state"));
     let original = store.data().active().settings.clone();
     let no_change = store
         .edit(|d| filters::apply(d.active_mut(), Edit::PerResolution(1)))
@@ -607,3 +602,6 @@ fn filename_groups_and_opaque_extensions_survive_unrelated_changes() {
     let doc: Value = serde_json::from_str(&p.settings[svc::PREFERENCES]).unwrap();
     assert_eq!(doc["nextVersion"], json!({"data":27}));
 }
+
+#[path = "support/deny_save.rs"]
+mod test_store;

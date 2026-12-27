@@ -1,8 +1,13 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! Native Kinno entry point. The installed app, portable and review roots
 //! have independent process, artwork and profile state.
 mod art;
-mod windows_shell;
+#[cfg(windows)]
+#[path = "windows_shell.rs"]
+mod shell;
+#[cfg(target_os = "macos")]
+#[path = "platform/mac_shell.rs"]
+mod shell;
 mod upgrade;
 mod trailer;
 mod import_copy;
@@ -33,6 +38,8 @@ mod viewers;
 mod widgets;
 mod activation;
 mod player;
+mod library_actions;
+mod frame_cycle;
 use std::{path::Path,time::{Duration,Instant},sync::mpsc::{self,Receiver}};
 use eframe::egui::*;
 use kinno_windows::{focus,instance::{Activation,Claim,Owner},model::*,mpv::Engine,prefs::Key as Pref,selection,storage::{Store,Result},theme::*};
@@ -42,6 +49,15 @@ use platform::Start;
 use player::{Player,Exit};
 
 fn main(){
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().skip(1).eq([std::ffi::OsString::from("--verify-macos-bundle")]) {
+        if let Err(message) = kinno_windows::verify_macos_bundle() {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+        println!("Kinno Mac package verified");
+        return;
+    }
     if let Err(msg)=run(){
         if std::env::args().any(|arg|arg=="--review"){eprintln!("{msg}");std::process::exit(1)}
         platform::message(&msg);
@@ -52,11 +68,19 @@ fn run()->Result<()>{
     let mut start=Start::parse()?;
     if start.review.is_some(){kinno_windows::net::isolate()}
     let Claim::Primary(owner)=Owner::with_media(&start.data,std::mem::take(&mut start.links),start.file.as_deref())?else{return Ok(())};
-    let _crash_guard=windows_shell::install(&start.data,env!("CARGO_PKG_VERSION"));
+    let _crash_guard=shell::install(&start.data,env!("CARGO_PKG_VERSION"));
     let mut store=Store::open(&start.data)?;
     if let Some(path)=&start.fixture{review::seed(&mut store,path)?}
     let viewport=ViewportBuilder::default().with_inner_size([start.width,start.height]).with_min_inner_size([390.,320.])
         .with_icon(eframe::icon_data::from_png_bytes(ICON).map_err(|_|"Can't read the Kinno icon.")?);
+    // Titled windows are constrained to the Mac desktop's usable area.
+    // Use a fixed, borderless client area only for isolated fixture captures.
+    #[cfg(target_os = "macos")]
+    let viewport=if start.review.is_some() && start.fixture.is_some() && start.muted {
+        viewport.with_clamp_size_to_monitor_size(false)
+            .with_decorations(false).with_resizable(false)
+            .with_min_inner_size([start.width,start.height])
+    }else{viewport};
     let options=eframe::NativeOptions{viewport,renderer:eframe::Renderer::Glow,persist_window:false,..Default::default()};
     eframe::run_native("Kinno",options,Box::new(move|cc|{
         let ctx=&cc.egui_ctx;install(ctx);
@@ -65,7 +89,8 @@ fn run()->Result<()>{
 }
 
 struct App{
-    tray:windows_shell::Tray,
+    library_change:Option<kinno_windows::storage::Save<library_actions::Change>>,
+    tray:shell::Tray,
     update:upgrade::Update,
     trailer:trailer::Trailer,
     delivery:trackers::delivery::Delivery,
@@ -97,10 +122,10 @@ impl App{
             nav.go(Page::Account);
         }
         focus::request(nav.current.first());
-        Self{delivery:Default::default(),invitation:None,owner,store,peers:Default::default(),resolve:Default::default(),cloud:Default::default(),guide_cache:Default::default(),activity:activity::Activity::new(start.review.as_deref()),badges:Default::default(),enrich:Default::default(),plugins:Default::default(),trackers:Default::default(),skipping:Default::default(),metadata:Default::default(),servers:Default::default(),collections:Default::default(),offline:Default::default(),live:Default::default(),brand:Brand::new(ctx),nav,browse:Default::default(),forms:Default::default(),viewers:Default::default(),settings:Default::default(),
+        Self{library_change:None,delivery:Default::default(),invitation:None,owner,store,peers:Default::default(),resolve:Default::default(),cloud:Default::default(),guide_cache:Default::default(),activity:activity::Activity::new(start.review.as_deref()),badges:Default::default(),enrich:Default::default(),plugins:Default::default(),trackers:Default::default(),skipping:Default::default(),metadata:Default::default(),servers:Default::default(),collections:Default::default(),offline:Default::default(),live:Default::default(),brand:Brand::new(ctx),nav,browse:Default::default(),forms:Default::default(),viewers:Default::default(),settings:Default::default(),
             art:art,history:Default::default(),reconcile:Default::default(),account,pool:kinno_windows::tasks::Pool::start(),connections:Default::default(),player:None,return_to:None,runtime:None,loading,review:start.review.clone().map(|dir|review::Review::new(dir,start)),
             tray:Default::default(),update:upgrade::Update::new(start),trailer:Default::default(),scale:start.scale,muted:start.muted,
-            notice:windows_shell::report().map(|_|("Kinno closed unexpectedly. See About for the local report.".into(),Instant::now())),
+            notice:shell::report().map(|_|("Kinno closed unexpectedly. See About for the local report.".into(),Instant::now())),
             zoom:0.,motion:None,system_reduced:platform::reduced_motion()}
     }
     fn notify(&mut self,text:impl Into<String>){self.notice=Some((text.into(),Instant::now()))}
@@ -115,6 +140,7 @@ impl App{
         self.trailer=Default::default();
         self.invitation=None;
         self.delivery=Default::default();
+        self.library_change=None;
         settings::clear_private_font(ctx);
         kinno_windows::theme::clear_shaped_text(ctx);
         ctx.data_mut(|d|{
@@ -360,28 +386,8 @@ impl App{
                 self.forms.copying=Some(CopyJob::start(ctx,importer,source)?);
                 focus::request("cancel-import");
             }
-            Act::Save(key)=>{
-                let saved=self.store.edit(|d|{
-                    let p=d.active_mut();
-                    if let Some(t)=p.hits.iter().find(|t|t.key()==key).cloned(){kinno_windows::providers::update_title(p,t)}
-                    let save=!p.saved.contains(&key);
-                    kinno_windows::sync::Replica::saved(p,&key,save);Ok(save)
-                })?;self.notify(if saved{"Saved to Library"}else{"Removed from Library"});
-            }
-            Act::Remember(key)=>{
-                let q=self.browse.query.trim().to_owned();
-                if let Some(t)=self.store.data().active().hits.iter().find(|t|t.key()==key).cloned(){
-                    self.store.edit(|d|{kinno_windows::providers::update_title(d.active_mut(),t);Ok(())})?;
-                }
-                if q.chars().count()>=2&&Pref::History.on(self.store.data()){
-                    self.store.edit(|d|{
-                        let items=&mut d.active_mut().history;
-                        let key=browse::catalog::search_key(&q);
-                        items.retain(|h|browse::catalog::search_key(h)!=key);items.insert(0,q);items.truncate(10);Ok(())
-                    })?;
-                }
-                self.go(Page::Detail(key))
-            }
+            Act::Save(key)=>self.save_title(key),
+            Act::Remember(key)=>self.open_result(key),
             Act::Forget(n)=>{self.store.edit(|d|{
                 let items=&mut d.active_mut().history;
                 if let Some(text)=items.get(n){
@@ -415,20 +421,7 @@ impl App{
                 })?;
                 self.back();focus::request("history-search")
             }
-            Act::Watched(key,i)=>{
-                self.store.edit(|d|{
-                    let t=browse::find(d,&key).ok_or(unavailable)?;
-                    let ep=t.episodes.get(i).ok_or(unavailable)?;
-                    let k=t.episode_key(ep);
-                    let server=kinno_windows::servers::Item::parse(&ep.id).map(|_|ep.id.clone());
-                    let mut item=t.episode_progress(d.active(),ep).cloned().unwrap_or_default();
-                    let p=d.active_mut();
-                    item.completed=!item.completed;item.position_ms=if item.completed{item.duration_ms}else{0};
-                    item.updated_ms=now();let marked=item.completed;
-                    if p.record(&k,item)&&let Some(id)=server{p.server_marks.insert(id,marked);}
-                    Ok(())
-                })?;
-            }
+            Act::Watched(key,i)=>self.toggle_watched(key,i),
             Act::Resolve(k,use_remote)=>{self.store.edit(|d|d.active_mut().resolve(&k,use_remote))?;self.reconcile.resolved(use_remote)}
             Act::Choose(key,i)=>self.start(&key,i,None)?,
             Act::Start(key,i,n)=>self.start(&key,i,Some(n))?,
@@ -482,7 +475,7 @@ impl App{
             Page::Shuffle(key)=>self.browse.shuffle.show(ui,&mut self.art,d,key),
             Page::Trailer(key)=>browse::handoff(ui,&mut self.art,d,key,&self.trailer),
             Page::Detail(key)=>self.browse.details(ui,&mut self.art,&self.brand,&mut self.store,key,status,&self.pool),
-            Page::About=>self.forms.about.show(ui,self.runtime.as_ref().map(|s|match s{Ok(_)=>"libmpv 2.5   ·   Playback engine ready",Err(e)=>e}),&self.brand,&self.pool,&mut self.update),
+            Page::About=>self.forms.about.show(ui,self.runtime.as_ref().map(|s|match s{Ok(_)=>if cfg!(windows) { "libmpv 2.5   ·   Playback engine ready" } else { "libmpv   ·   Playback engine ready" },Err(e)=>e}),&self.brand,&self.pool,&mut self.update),
             _=>self.forms.show(ui,d,p),
         }
     }
@@ -500,6 +493,9 @@ impl eframe::App for App{
         }
     }
     fn update(&mut self,ctx:&Context,frame:&mut eframe::Frame){
+        self.store.poll_save();
+        self.finish_library_change();
+        self.settings.complete_save(self.store.data());
         kinno_windows::translation::set_language(kinno_windows::customization::effective_language(self.store.data()));
         kinno_windows::mpv::reap(false);
         if let Err(e)=self.offline.jobs.update(&mut self.store){self.notify(e)}
@@ -534,28 +530,7 @@ impl eframe::App for App{
         focus::begin(ctx,self.review.is_some(),Pref::Contrast.on(d));
         self.art.drain(ctx);
         let ready_for_files=self.player.is_none()&&!self.store.data().active().needs_pin()&&self.nav.current!=Page::Profiles;
-        // An activation during video, profile choice or import is delivered
-        // when that workflow releases the window. The bounded inbox remains
-        // owned by the same process, including across a profile unlock.
-        let mut activated=false;
-        if ready_for_files&&self.forms.copying.is_none(){
-        for message in self.owner.messages().collect::<Vec<_>>(){
-            activated=true;
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
-            let batch=match message{
-                Activation::Media(path)=>{
-                    match Activation::new(Vec::new(),Some(&path)).and_then(|_|self.open_file(&path)){
-                        Ok(())=>focus::request("play"),
-                        Err(e)=>self.notify(e)
-                    }
-                    continue
-                }
-                Activation::Links(batch)=>batch,
-            };
-            for raw in batch{
-                if let Err(e)=self.activate(ctx,&raw){self.notify(e)}
-            }
-        }}
+        let activated=self.receive_activations(ctx,ready_for_files);
         let can_hide=Pref::Tray.on(self.store.data())&&ready_for_files&&self.forms.copying.is_none()
             &&!matches!(self.nav.current,Page::Import|Page::Account|Page::Sync|Page::Resume);
         self.tray.handle(ctx,frame,can_hide,self.offline.jobs.working(),activated);
@@ -564,19 +539,7 @@ impl eframe::App for App{
         if let Some(message)=self.update.tick(ctx,&self.pool,&self.store,&self.nav.current,busy){
             self.notify(message)
         }
-        if !matches!(self.nav.current,Page::Live|Page::Sports|Page::TvSettings){self.live.deactivate()}
-        if self.nav.current!=Page::Import{self.forms.copying=None}
-        if self.nav.current!=Page::Servers{self.servers.suspend()}
-        if self.nav.current!=Page::SkipServices{self.skipping=Default::default()}
-        if self.nav.current!=Page::Metadata{self.metadata=Default::default()}
-        if !matches!(self.nav.current,Page::Posters|Page::Scores){self.enrich=Default::default()}
-        if self.nav.current!=Page::Badges{self.badges=Default::default()}
-        if self.nav.current!=Page::Plugins{self.plugins=Default::default()}
-        if self.nav.current!=Page::Trackers{self.trackers.suspend()}
-        if self.nav.current!=Page::Cloud{self.cloud=Default::default()}
-        if self.nav.current!=Page::Peers{self.peers=Default::default()}
-        if self.player.is_some()||!matches!(self.nav.current,Page::Sources(..)){self.resolve=Default::default()}
-        if self.nav.current!=Page::History{self.history.suspend()}
+        self.release_inactive_views();
         CopyJob::finish(false);
         if let Some(answer)=CopyJob::take(&mut self.forms.copying){
             let repair=answer.as_ref().ok().and_then(Option::as_ref).and_then(|p|p.repair_count());
@@ -599,29 +562,15 @@ impl eframe::App for App{
             if (esc||ctx.input(|i|i.pointer.button_pressed(PointerButton::Extra1)))&&!browse::navigation::dismiss(ctx)
                 &&!browse::card_style::dismiss_preview(ctx){self.notice=None;self.back();}
             if !self.store.data().active().needs_pin()&&self.nav.current!=Page::Profiles&&!browse::navigation::open(ctx){
-                if ctx.input_mut(|i|i.consume_key(Modifiers::CTRL,Key::O)){action=Act::File}
-                else if ctx.input_mut(|i|i.consume_key(Modifiers::CTRL,Key::Comma)){self.go(Page::Settings)}
-                else if ctx.input_mut(|i|i.consume_key(Modifiers::CTRL,Key::K)){self.go(Page::Search);focus::request("find")}
+                if ctx.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::O)){action=Act::File}
+                else if ctx.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::Comma)){self.go(Page::Settings)}
+                else if ctx.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::K)){self.go(Page::Search);focus::request("find")}
                 if let Some(path)=ctx.input(|i|i.raw.dropped_files.first().and_then(|f|f.path.clone()))
                     &&!(self.nav.current==Page::Settings&&self.settings.drop_font(&path))
                     &&let Err(e)=self.open_file(&path){self.notify(e)}
             }
         }
-        if self.player.is_none()&&let Page::Trailer(key)=&self.nav.current{
-            if let Some(stream)=self.trailer.take()
-                &&let Some(t)=browse::find(self.store.data(),key){
-                let (id,name)=(t.id.clone(),t.name.clone());
-                self.nav.back(self.store.data());
-                let anchor=if focus::waiting_for("trailer-watch"){"trailer-watch"}else{"trailer"};
-                match self.preview_video(id,name,stream.video){
-                    Ok(())=>{
-                        self.return_to=Some(anchor.into());
-                        if let Some(player)=&mut self.player{player.trailer_id=Some(stream.id);player.trailer_audio=stream.audio}
-                    }
-                    Err(error)=>self.notify(error),
-                }
-            }
-        }else{self.trailer=Default::default()}
+        self.open_ready_trailer();
         self.store.retain_routes(self.nav.titles());
         self.browse.guard_comments(&self.nav.current,self.store.data());
         self.browse.guard_tracking(&self.nav.current,self.store.data());
@@ -670,45 +619,13 @@ impl eframe::App for App{
                 }
             }
         });
-        if matches!(exit,Exit::ReloadEngine){
-            self.runtime=None;
-            self.loading=Self::engine(ctx);
-            ctx.request_repaint();
-            exit=Exit::Stay;
-        }else if matches!(exit,Exit::Stay)&&self.player.is_some(){
-            let delta=self.player.as_mut().and_then(Player::take_channel);
-            let tune=if let Some(delta)=delta{Some(self.live.adjacent(ctx,&self.store,&self.pool,delta))}
-                else{self.live.take_tune().map(|r|r.map(|ch|Act::Tune(Box::new(ch))))};
-            if let Some(result)=tune{match result{Ok(a)=>action=a,Err(e)=>self.notify(e)}}
-        }
-        if !matches!(exit,Exit::Stay){
-            ctx.request_repaint();
-            self.live.stop_tuning();
-            let trailer=self.player.as_ref().is_some_and(Player::is_trailer);
-            if let Some(mut player)=self.player.take(){
-                player.finish_tracking(&mut self.store);
-                if let Exit::Choose(key,i)=&exit&&let Some(lookup)=player.take_lookup(*i){
-                    self.connections.adopt(key,*i,lookup);
-                }
-                if let Some(deck)=player.take_deck(){self.browse.player_deck=deck}
-                self.browse.home_deck.clear_pick();self.browse.detail_deck.clear_pick();
-            }
-            if !trailer&&self.store.data().active().interrupted.is_some()&&let Err(e)=self.store.edit(|d|{d.active_mut().interrupted=None;Ok(())}){self.notify(e)}
-            if let Some(id)=self.return_to.take(){focus::request(id)}
-            if matches!(exit,Exit::Account){action=Act::Go(Page::Account)}
-            if let Exit::Choose(key,i)=exit{
-                if trailer {
-                    if let Page::Detail(key)=&self.nav.current{
-                        self.go(Page::Trailer(key.clone()));
-                        self.trailer.error=Some("This trailer couldn't play here.".into());
-                        focus::request("cancel-handoff");
-                    }
-                }else{action=Act::Go(Page::Sources(key,i))}
-            }
-        }
+        let action=self.player_action(ctx,exit,action);
         if !matches!(action,Act::Idle){ctx.request_repaint()}
         if let Err(e)=self.act(ctx,action){self.notify(e)}
         if let Err(e)=self.delivery.tick(ctx,&mut self.store,&self.pool){self.notify(e)}
+        if self.store.saving() || self.settings.saving() || self.library_change.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
         self.activity.tick(ctx,self.store.data(),&self.nav.current,self.player.as_ref(),self.settings.failed_activity_stop());
         if let Some(review)=self.review.as_mut(){
             let route=if self.player.is_some(){"player"}else if self.nav.current==Page::Settings{self.settings.mode()}else{self.nav.current.label()};

@@ -56,6 +56,19 @@ impl State {
     }
 }
 
+// The player can stop one millisecond short of the measured duration.
+pub(super) fn confirms_played_end(local: &Progress, incoming: &Progress) -> bool {
+    local.completed
+        && !local.source_identity.is_empty()
+        && local.duration_ms > 1
+        && local.duration_ms.abs_diff(local.position_ms) <= 1
+        && incoming.completed
+        && incoming.source_identity.is_empty()
+        && incoming.duration_ms > 0
+        && incoming.position_ms == incoming.duration_ms
+        && incoming.updated_ms >= local.updated_ms
+}
+
 pub(super) fn same_watch_different_runtime(local: &Progress, incoming: &Progress) -> bool {
     let at_end = |v: &Progress| {
         v.completed && v.position_ms == v.duration_ms && v.source_identity.is_empty()
@@ -268,14 +281,14 @@ pub(super) struct Plan {
     pub previous: Option<ArcSnapshot>,
     pub can_reuse: bool,
     layout: u64,
-    local: HashMap<String, Option<Arc<Entries>>>,
+    local: HashMap<String, Vec<Arc<Entries>>>,
     verify: BTreeSet<String>,
 }
 impl Plan {
     pub fn new(p: &Profile) -> Self {
         let a = &p.tracking.accounts[&Trakt];
         let previous = a.snapshot.clone().or_else(|| a.trakt_history.clone());
-        let mut local: HashMap<String, Option<Arc<Entries>>> = HashMap::new();
+        let mut local: HashMap<String, Vec<Arc<Entries>>> = HashMap::new();
         let mut verify = BTreeSet::new();
         // The same Trakt activity can map differently after an add-on refresh.
         // This is a cache invalidator only, never evidence of title identity.
@@ -306,24 +319,17 @@ impl Plan {
                 if check {
                     verify.insert(id.clone());
                 }
-                local
-                    .entry(id.clone())
-                    .and_modify(|s| {
-                        // Some catalogs also return the primary ID as an alias.
-                        // Only a second listing makes that ID ambiguous.
-                        if s.as_ref()
-                            .is_some_and(|prior| !Arc::ptr_eq(prior, &entries))
-                        {
-                            *s = None;
-                        }
-                    })
-                    .or_insert_with(|| Some(entries.clone()));
+                let layouts = local.entry(id.clone()).or_default();
+                if !layouts.last().is_some_and(|v| Arc::ptr_eq(v, &entries)) {
+                    layouts.push(entries.clone());
+                }
             }
         }
-        let can_reuse = previous
-            .as_ref()
-            .and_then(|s| s.0.trakt.as_ref())
-            .is_some_and(|s| a.last_sent.as_ref().is_none_or(|c| c.at_ms < s.checked_ms));
+        let can_reuse = !a.trakt_retry
+            && previous
+                .as_ref()
+                .and_then(|s| s.0.trakt.as_ref())
+                .is_some_and(|s| a.last_sent.as_ref().is_none_or(|c| c.at_ms < s.checked_ms));
         Self {
             progress: SyncProgress(Arc::new(Mutex::new("Checking Trakt account…"))),
             previous,
@@ -346,17 +352,17 @@ impl Plan {
             }
             let mut matching = std::iter::once(&t.id)
                 .chain(&t.external_ids)
-                .filter_map(|id| self.local.get(id));
-            let Some(first) = matching.next() else {
+                .filter_map(|id| self.local.get(id))
+                .flatten();
+            let Some(dest) = matching.next() else {
                 continue;
             };
-            let Some(dest) = first.as_ref().filter(|dest| {
-                !dest.is_empty()
-                    && matching.all(|v| v.as_ref().is_some_and(|v| Arc::ptr_eq(v, dest)))
-            }) else {
+            // Identical numbering and hints let History verify episodes once.
+            // Only project_feed can authorize the actual IMDb/TMDB pair.
+            if dest.is_empty() || !matching.all(|v| Arc::ptr_eq(v, dest) || history && v == dest) {
                 defer(t)?;
                 continue;
-            };
+            }
             // Standard numbered episodes need no extra network round trip.
             if !std::iter::once(&t.id)
                 .chain(&t.external_ids)

@@ -276,7 +276,7 @@ impl Panel{
             let input=edit_line(ui,"cloud-secret",rect(r.left(),r.top(),r.width(),48.),&mut self.secret,label,false,true);
             name_field(&input,label);submit=input.lost_focus()&&ui.input(|i|i.key_pressed(Key::Enter))
         }
-        note(ui,if self.device_login{"Get a temporary code, then approve this PC on the service’s sign-in page."}else{"Kinno checks the key with the service before saving it for this profile on this PC."},DIM);
+        note(ui,if self.device_login{kinno_windows::device_text!("Get a temporary code, then approve this ", " on the service’s sign-in page.")}else{kinno_windows::device_text!("Kinno checks the key with the service before saving it for this profile on this ", ".")},DIM);
         let r=slot(ui,61.);
         if click(ui,"cloud-authorize",rect(r.left(),r.top()+5.,191.,48.),if self.device_login{"Get code"}else{"Check and save"},Icon::Lock,true,Tone::Primary)||submit{
             let request=if self.device_login{Job::connect(p,provider,&self.secret)}else{Job::validate(p,provider,&self.secret)};

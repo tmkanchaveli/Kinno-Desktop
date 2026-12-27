@@ -75,15 +75,15 @@ impl Brand{
     }
     fn image(&self,ctx:&Context,key:&str,multiplier:f32)->TextureHandle{
         if key=="tmdb"{
-            const TMDB:&[u8]=include_bytes!("../../../composeApp/src/commonMain/composeResources/drawable/rating_tmdb.png");
+            const TMDB:&[u8]=include_bytes!("../../assets/rating_tmdb.png");
             return self.cached.borrow_mut().entry((key.into(),0)).or_insert_with(||texture(ctx,"TMDB",TMDB).expect("validated image")).clone()
         }
         if key=="wetrakr"{
-            const WT:&[u8]=include_bytes!("../../../composeApp/src/commonMain/composeResources/drawable/wetrakr_logo.png");
+            const WT:&[u8]=include_bytes!("../../assets/wetrakr_logo.png");
             return self.cached.borrow_mut().entry((key.into(),0)).or_insert_with(||texture(ctx,"WeTrakr",WT).expect("validated image")).clone()
         }
         if key=="jellyfin"{
-            const JELLY:&[u8]=include_bytes!("../../../composeApp/src/commonMain/composeResources/drawable/jellyfin_logo.png");
+            const JELLY:&[u8]=include_bytes!("../../assets/jellyfin_logo.png");
             return self.cached.borrow_mut().entry((key.into(),0)).or_insert_with(||texture(ctx,"Jellyfin",JELLY).expect("validated image")).clone()
         }
         let desired=ctx.pixels_per_point()*multiplier*4.;

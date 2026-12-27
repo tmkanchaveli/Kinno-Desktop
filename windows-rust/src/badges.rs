@@ -141,7 +141,7 @@ impl Manager{
             match &self.stage{
                 Stage::List=>next=self.entries(ui,store,pool),
                 Stage::Input=>{
-                    note(ui,"Kinno requests this file once for review. Matching happens on this PC. Image links in the file are ignored.",DIM);
+                    note(ui,kinno_windows::device_text!("Kinno requests this file once for review. Matching happens on this ", ". Image links in the file are ignored."),DIM);
                     let enter=field(ui,"badge-url","Badge set address","https://…",&mut self.address,true);
                     let r=slot(ui,60.);
                     if click(ui,"badge-review",rect(r.left(),r.top()+6.,177.,46.),"Review set",Icon::Next,true,Tone::Primary)||enter{

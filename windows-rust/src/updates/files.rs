@@ -5,9 +5,13 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
+};
+#[cfg(windows)]
+use std::{
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::{Component, Prefix},
 };
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
@@ -29,6 +33,7 @@ impl Verified {
     }
 }
 
+#[cfg(windows)]
 fn inspect(file: &File, dir: bool) -> Result<u64> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: file and metadata storage stay live through this synchronous query.
@@ -47,6 +52,7 @@ fn inspect(file: &File, dir: bool) -> Result<u64> {
     }
     Ok((u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow))
 }
+#[cfg(windows)]
 fn pin(dir: &Path) -> Result<File> {
     let handle = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
@@ -57,16 +63,33 @@ fn pin(dir: &Path) -> Result<File> {
     inspect(&handle, true)?;
     Ok(handle)
 }
+#[cfg(target_os = "macos")]
+fn inspect(file: &File, _: bool) -> Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let m = file.metadata().map_err(|_| STORAGE)?;
+    if !m.is_file() || m.nlink() != 1 || !crate::macos::owned(&m) || m.mode() & 0o022 != 0 {
+        return Err(STORAGE.into())
+    }
+    Ok(m.len())
+}
+#[cfg(target_os = "macos")]
+fn pin(dir: &Path) -> Result<File> {
+    crate::macos::open_local(dir, true).map_err(|_| STORAGE.into())
+}
 fn directory(ready: &Ready, create: bool) -> Result<(PathBuf, Vec<File>)> {
     let root = &ready.root;
+    #[cfg(windows)]
     let Some(Component::Prefix(prefix)) = root.components().next() else {
         return Err(STORAGE.into());
     };
+    #[cfg(windows)]
     let (Prefix::Disk(d) | Prefix::VerbatimDisk(d)) = prefix.kind() else {
         return Err(STORAGE.into());
     };
+    #[cfg(windows)]
     let drive = [u16::from(d), 58, 92, 0];
     // SAFETY: NUL-terminated drive root. Only accept a local fixed volume.
+    #[cfg(windows)]
     if !root.is_absolute()
         || unsafe { GetDriveTypeW(drive.as_ptr()) } != 3
         || root.components().count() > 128
@@ -80,7 +103,9 @@ fn directory(ready: &Ready, create: bool) -> Result<(PathBuf, Vec<File>)> {
     {
         return Err(STORAGE.into());
     }
-    let mut chain = root.ancestors().collect::<Vec<_>>();
+    #[cfg(target_os = "macos")]
+    crate::macos::check_data_directory(root)?;
+    let mut chain = root.ancestors().filter(|p| cfg!(windows) || p.file_name().is_some()).collect::<Vec<_>>();
     chain.reverse();
     let mut pins = chain.into_iter().map(pin).collect::<Result<Vec<_>>>()?;
     let mut dir = root.to_owned();
@@ -127,7 +152,29 @@ fn digest(
     }
     tasks::check(alive)
 }
-pub(super) fn executable(path: &Path) -> Result<()> {
+#[cfg(target_os = "macos")]
+fn executable(path: &Path, trailer: bool) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let mut file = crate::macos::open_local(path, false).map_err(|_| STORAGE)?;
+    if trailer {
+        // Only the exact, compile-time pinned universal Mach-O helper runs.
+        let mut magic = [0u8; 4];
+        file.read_exact(&mut magic).map_err(|_| DOWNLOAD)?;
+        if magic != [0xca, 0xfe, 0xba, 0xbe] || file.metadata().map_err(|_| STORAGE)?.mode() & 0o100 == 0 {
+            return Err(DOWNLOAD.into())
+        }
+    } else {
+        // A DMG is opened as a document. Never run it as a program.
+        use std::io::{Seek, SeekFrom};
+        file.seek(SeekFrom::End(-512)).map_err(|_| DOWNLOAD)?;
+        let mut signature = [0u8; 4];
+        file.read_exact(&mut signature).map_err(|_| DOWNLOAD)?;
+        if &signature != b"koly" { return Err(DOWNLOAD.into()) }
+    }
+    Ok(())
+}
+#[cfg(windows)]
+pub(super) fn executable(path: &Path, _: bool) -> Result<()> {
     let wide = path
         .as_os_str()
         .encode_wide()
@@ -144,6 +191,9 @@ pub(super) fn executable(path: &Path) -> Result<()> {
 }
 pub(super) fn verify(ready: &Ready, alive: &AtomicBool) -> Result<Verified> {
     let (path, pins) = directory(ready, false)?;
+    #[cfg(target_os = "macos")]
+    let mut file = crate::macos::open_local(&path, false).map_err(|_| STORAGE)?;
+    #[cfg(windows)]
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -155,7 +205,7 @@ pub(super) fn verify(ready: &Ready, alive: &AtomicBool) -> Result<Verified> {
     }
     digest(&ready.release, &mut file, std::io::sink(), alive)?;
     if !ready.review_only() {
-        executable(&path)?;
+        executable(&path, ready.release.trailer)?;
     }
     Ok(Verified {
         path,
@@ -185,6 +235,13 @@ pub(super) fn stage(release: &Release, root: &Path, alive: &AtomicBool) -> Resul
         std::process::id(),
         crate::model::now()
     ));
+    #[cfg(target_os = "macos")]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new().create_new(true).write(true).mode(if release.trailer { 0o700 } else { 0o600 })
+            .custom_flags(libc::O_NOFOLLOW_ANY).open(&temp).map_err(|_| STORAGE)?
+    };
+    #[cfg(windows)]
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -199,7 +256,7 @@ pub(super) fn stage(release: &Release, root: &Path, alive: &AtomicBool) -> Resul
         drop(file);
         tasks::check(alive)?;
         if !ready.review_only() {
-            executable(&temp)?;
+            executable(&temp, release.trailer)?;
         }
         crate::storage::replace(&temp, &path)
     })();

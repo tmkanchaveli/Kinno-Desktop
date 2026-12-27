@@ -221,7 +221,7 @@ pub fn caption(ui:&mut Ui,text:&str){
     let r=slot(ui,44.);describe(ui,r,text,false);line(ui.painter(),r,text,medium(16.),DIM);
 }
 pub fn note(ui:&mut Ui,text:&str,color:Color32){
-    if translation::windows_text::needs_shaping(text){
+    if translation::native_text::needs_shaping(text){
         let w=(ui.available_width()-12.).max(1.);
         let size=text_size(ui.painter(),text,body(15.),w,128);
         let r=slot(ui,size.y+18.);describe(ui,r,text,false);
@@ -247,11 +247,11 @@ pub fn edit_line(ui:&mut Ui,id:&str,r:Rect,text:&mut String,hint:&str,search:boo
     if end>12.{
         let key=Rect::from_center_size(pos2(r.right()-40.,r.center().y),vec2(56.,25.));
         p.rect_stroke(key,6,Stroke::new(1.,Color32::from_white_alpha(43)),StrokeKind::Inside);
-        p.text(key.center(),Align2::CENTER_CENTER,"Ctrl + F",medium(12.),DIM);
+        p.text(key.center(),Align2::CENTER_CENTER,if cfg!(target_os="macos") { "Cmd + F" } else { "Ctrl + F" },medium(12.),DIM);
     }
     let a=rect(r.left()+inset,r.center().y-19.,r.width()-inset-end,38.);
     let mut sub=ui.new_child(UiBuilder::new().id_salt(id).max_rect(a).layout(Layout::left_to_right(Align::Center)));
-    let shaped=translation::windows_text::needs_shaping(hint);
+    let shaped=translation::native_text::needs_shaping(hint);
     let placeholder=if shaped{""}else{hint};
     let resp=sub.add_sized(a.size(),TextEdit::singleline(text).id_source(id).font(body(16.)).password(secret).hint_text(RichText::new(placeholder).color(DIM)).margin(Margin::ZERO).vertical_align(Align::Center).frame(false).desired_width(a.width()).char_limit(if search{256}else{8192}));
     if shaped&&text.is_empty(){line(&p,a.shrink2(vec2(2.,0.)),hint,body(16.),DIM)}
@@ -268,7 +268,7 @@ pub fn edit_line(ui:&mut Ui,id:&str,r:Rect,text:&mut String,hint:&str,search:boo
     resp
 }
 pub fn search(ui:&mut Ui,id:&str,r:Rect,text:&mut String,hint:&str)->(bool,bool){
-    if ui.input_mut(|i|i.consume_key(Modifiers::CTRL,Key::F)){focus::request(id)}
+    if ui.input_mut(|i|i.consume_key(Modifiers::COMMAND,Key::F)){focus::request(id)}
     let filled=!text.is_empty();
     let resp=edit_line(ui,id,rect(r.left(),r.top(),r.width()-if filled{50.}else{0.},r.height()),text,hint,true,false);
     let mut changed=resp.changed();

@@ -1,12 +1,39 @@
 //! One bounded work queue and texture budget per active profile.
-use std::{collections::{HashMap,HashSet},sync::{Arc,Mutex,mpsc},time::{Duration,Instant},path::Path};
+use std::{collections::{HashMap,HashSet},sync::{Arc,Condvar,Mutex,mpsc},time::{Duration,Instant},path::{Path,PathBuf}};
 use eframe::egui::*;
 use kinno_windows::{net,theme::*};
 mod frames;
 mod cache;
+#[cfg(test)]
+mod tests;
 use frames::Frames;
 struct Entry{ambient:Option<TextureHandle>,transparent:bool,tex:Frames<TextureHandle>,dominant:Option<Color32>,used:u64,loaded:Instant,playing:Option<(u64,Instant)>,bytes:usize}
 type Reply=(String,Option<Frames<ColorImage>>,Option<ColorImage>);
+type WriteBack=(PathBuf,Vec<u8>,u64);
+// Overlap slow downloads without accepting more work from a departing grid.
+// Pending includes requests in the queue, on workers and awaiting upload.
+const WORKERS:usize=6;
+const MAX_PENDING:usize=8;
+
+// Bound full-resolution image allocations even while changing viewers.
+const MAX_DECODES:usize=4;
+static DECODING:Mutex<usize>=Mutex::new(0);
+static AVAILABLE:Condvar=Condvar::new();
+struct DecodePermit;
+impl DecodePermit{
+    fn acquire()->Self{
+        let count=DECODING.lock().expect("art decoders");
+        let mut count=AVAILABLE.wait_while(count,|n|*n>=MAX_DECODES).expect("art decoders");
+        *count+=1;
+        Self
+    }
+}
+impl Drop for DecodePermit{
+    fn drop(&mut self){
+        *DECODING.lock().expect("art decoders")-=1;
+        AVAILABLE.notify_one();
+    }
+}
 pub struct Art{
     entries:HashMap<String,Entry>,pending:HashSet<String>,
     jobs:mpsc::SyncSender<String>,rx:mpsc::Receiver<Reply>,clock:u64,total:usize
@@ -14,10 +41,7 @@ pub struct Art{
 impl Art{
     pub fn new(ctx:&Context,store:&kinno_windows::storage::Store)->Self{
         let cache=Arc::new(cache::Cache::new(store.root(),store.data().active()));
-        // Queue just one more image per worker. Visible cards retry on repaint,
-        // so a new list never waits behind an entire screen of old requests.
-        const WORKERS:usize=4;
-        let (jobs,next)=mpsc::sync_channel::<String>(WORKERS);
+        let (jobs,next)=mpsc::sync_channel::<String>(MAX_PENDING);
         let (done,rx)=mpsc::sync_channel(4);
         let next=Arc::new(Mutex::new(next));
         for i in 0..WORKERS{
@@ -28,12 +52,18 @@ impl Art{
                 loop{
                     let task=jobs.lock().expect("art queue").recv();
                     let Ok(name)=task else{return};
-                    let image=read(&agent,&name,Some(&cache));
+                    let (image,save)=match read(&agent,&name,Some(&cache)){
+                        Some((image,save))=>(Some(image),save),
+                        None=>(None,None)
+                    };
                     let ambient=if name.starts_with("card:"){None}else{
                         image.as_ref().and_then(Frames::first).and_then(frames::ambient)
                     };
                     if out.send((name,image,ambient)).is_err(){break}
                     signal.request_repaint();
+                    // Cache maintenance can scan the entire directory. Let the
+                    // first painted frame proceed before paying that cost.
+                    if let Some((path,bytes,age))=save{cache.save(&path,&bytes,age)}
                 }
             });
         }
@@ -64,7 +94,9 @@ impl Art{
             if entry.tex.first().is_some()||entry.loaded.elapsed()<Duration::from_secs(45){return entry.tex.first().cloned()}
             self.entries.remove(key);
         }
-        if !self.pending.contains(key)&&self.jobs.try_send(key.to_owned()).is_ok(){self.pending.insert(key.to_owned());}
+        if self.pending.len()<MAX_PENDING&&!self.pending.contains(key)&&self.jobs.try_send(key.to_owned()).is_ok(){
+            self.pending.insert(key.to_owned());
+        }
         None
     }
     // Warming leaves a worker free for visible cards and never pins textures.
@@ -159,8 +191,8 @@ impl Art{
             }
     }
 }
-pub const STUDIO:&[u8]=include_bytes!("../../composeApp/src/commonMain/composeResources/drawable/kinno_live_studio.jpg");
-pub const ARENA:&[u8]=include_bytes!("../../composeApp/src/commonMain/composeResources/drawable/kinno_sports_arena.jpg");
+pub const STUDIO:&[u8]=include_bytes!("../assets/kinno_live_studio.jpg");
+pub const ARENA:&[u8]=include_bytes!("../assets/kinno_sports_arena.jpg");
 // Metahub issues a permanent redirect to the public TMDB still. Only
 // follow that handoff for artwork, with a fresh request and no second hop.
 fn still_url(source:&url::Url,location:&str)->Option<url::Url>{
@@ -184,24 +216,24 @@ fn remote(agent:&ureq::Agent,url:&url::Url)->Option<(Vec<u8>,u64)>{
     net::status(response.status().as_u16()).ok()?;
     Some((response.body_mut().with_config().limit(LIMIT).read_to_vec().ok()?,age))
 }
-fn read(agent:&ureq::Agent,key:&str,cache:Option<&cache::Cache>)->Option<Frames<ColorImage>>{
+fn read(agent:&ureq::Agent,key:&str,cache:Option<&cache::Cache>)->Option<(Frames<ColorImage>,Option<WriteBack>)>{
     let (card,key)=key.strip_prefix("card:").map_or((false,key),|v|(true,v));
     let (blur,key)=key.strip_prefix("spoiler:").map_or((false,key),|v|(true,v));
     let owned;
     let bytes:&[u8]=match key{
         "fixture:studio"=>STUDIO,"fixture:arena"=>ARENA,
-        "fixture:field"=>include_bytes!("../../composeApp/src/commonMain/composeResources/drawable/kinno_sports_stadium.png"),
+        "fixture:field"=>include_bytes!("../assets/kinno_sports_stadium.png"),
         _=>{
             if let Ok(url)=net::endpoint(key){
                 let saved=cache.and_then(|cache|Some((cache,cache.path(&url)?)));
                 if let Some((cache,path))=&saved{
-                    if let Some(image)=cache.read(path).and_then(|bytes|decode(&bytes,card,blur)){return Some(image)}
+                    if let Some(image)=cache.read(path).and_then(|bytes|decode(&bytes,card,blur)){return Some((image,None))}
                     if path.is_file(){let _=std::fs::remove_file(path);}
                 }
                 let (bytes,age)=remote(agent,&url)?;
                 let image=decode(&bytes,card,blur)?;
-                if let Some((cache,path))=saved{cache.save(&path,&bytes,age)}
-                return Some(image)
+                let save=saved.filter(|_|cache::cacheable(&bytes,age)).map(|(_,path)|(path,bytes,age));
+                return Some((image,save))
             }
             let path=Path::new(key);
             if !path.is_absolute()||!matches!(path.extension()?.to_str()?.to_ascii_lowercase().as_str(),"jpg"|"jpeg"|"webp"|"png")||path.metadata().ok()?.len()>10*1024*1024{return None}
@@ -209,17 +241,25 @@ fn read(agent:&ureq::Agent,key:&str,cache:Option<&cache::Cache>)->Option<Frames<
             &owned
         }
     };
-    decode(bytes,card,blur)
+    Some((decode(bytes,card,blur)?,None))
 }
 fn decode(bytes:&[u8],card:bool,blur:bool)->Option<Frames<ColorImage>>{
+    let _permit=DecodePermit::acquire();
     let mut reader=image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits=image::Limits::default();limits.max_image_width=Some(8192);limits.max_image_height=Some(8192);limits.max_alloc=Some(100*1024*1024);reader.limits(limits);
     if !blur&&let Some(frames)=frames::animation(bytes,reader.format()){return Some(frames)}
     let image=reader.decode().ok()?;
     let image=if blur{image.thumbnail(132,88).blur(6.)}else{image};
     let (w,h)=if card{(576,512)}else{(1440,960)};
-    let pixels=if image.width()>w||image.height()>h{image.thumbnail(w,h)}else{image}.to_rgba8();
-    Some(Frames::still(ColorImage::from_rgba_unmultiplied([pixels.width() as usize,pixels.height() as usize],&pixels)))
+    let pixels=if image.width()>w||image.height()>h{image.thumbnail(w,h)}else{image};
+    let size=[pixels.width() as usize,pixels.height() as usize];
+    // Most posters arrive as opaque JPEGs. Skip the full RGBA staging copy.
+    let image=if let Some(rgb)=pixels.as_rgb8(){
+        ColorImage::from_rgb(size,rgb)
+    }else{
+        ColorImage::from_rgba_unmultiplied(size,&pixels.into_rgba8())
+    };
+    Some(Frames::still(image))
 }
 
 #[cfg(test)]
@@ -247,7 +287,7 @@ mod episode_stills{
         let mut seen=std::collections::HashSet::new();
         for n in 1..=6{
             let ep=t.episodes.iter().find(|e|e.season==2&&e.number==n).unwrap();
-            let frame=read(&agent,&ep.art,None).expect("missing episode image");
+            let (frame,_)=read(&agent,&ep.art,None).expect("missing episode image");
             let img=frame.first().unwrap();
             assert!(img.width()>300&&img.height()>160);
             assert!(seen.insert(img.pixels.iter().step_by(307).copied().collect::<Vec<_>>()));

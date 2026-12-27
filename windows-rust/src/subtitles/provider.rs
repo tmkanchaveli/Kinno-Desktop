@@ -23,6 +23,14 @@ fn utf16(raw: &[u8], little: bool) -> Option<String> {
         .ok()
 }
 
+#[cfg(target_os = "macos")]
+fn legacy(raw: &[u8], codepage: u32) -> Option<String> {
+    encoding_rs::Encoding::for_label(format!("windows-{codepage}").as_bytes())?
+        .decode_without_bom_handling_and_without_replacement(raw)
+        .map(|text| text.into_owned())
+}
+
+#[cfg(windows)]
 fn legacy(raw: &[u8], codepage: u32) -> Option<String> {
     use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
     let len = i32::try_from(raw.len()).ok()?;

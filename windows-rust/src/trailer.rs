@@ -9,7 +9,6 @@ use kinno_windows::{
 };
 use std::{
     io::Read,
-    os::windows::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
     sync::atomic::AtomicBool,
@@ -81,9 +80,10 @@ pub(crate) fn resolve(root: &Path, id: &str, install: bool, alive: &AtomicBool) 
     let helper = updates::trailer_helper(root, install, alive).map_err(|_| HELPER_FAILED)?;
     tasks::check(alive)?;
     let mut cmd = Command::new(helper.path());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
     cmd.current_dir(helper.path().parent().ok_or(FAILED)?)
         .stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped())
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .args(["--ignore-config","--no-plugin-dirs","--no-cache-dir","--no-playlist","--no-js-runtimes",
             "--no-remote-components","--no-warnings","--socket-timeout","6","--retries","0","--extractor-retries","0",
             "--check-formats","--simulate","-f","bv[protocol=https][ext=mp4][vcodec^=avc1][height<=1080]+ba[protocol=https][ext=m4a]/b[protocol=https][height<=1080]",

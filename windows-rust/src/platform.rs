@@ -1,23 +1,37 @@
-use std::{path::{Path,PathBuf},ptr};
+use std::path::{Path,PathBuf};
+#[cfg(windows)]
+use std::ptr;
+#[cfg(windows)]
 use windows_sys::Win32::UI::{Controls::Dialogs::*,WindowsAndMessaging::*,Input::KeyboardAndMouse::GetActiveWindow};
 use kinno_windows::{instance,storage::{Result,checked_root}};
+#[cfg(windows)]
 mod layout;
+#[cfg(target_os = "macos")]
+#[path = "platform/macos.rs"]
+mod layout;
+#[cfg(target_os = "macos")]
+pub use layout::{message, pick, pick_caption_font, pick_playlist, reduced_motion, open_https, owns_callback};
+#[cfg(windows)]
 pub fn message(error:&str){
     let text=error.encode_utf16().chain([0]).collect::<Vec<_>>();
     let title="Kinno for Windows".encode_utf16().chain([0]).collect::<Vec<_>>();
     // SAFETY: Windows copies the two null-terminated strings during the call.
     unsafe{MessageBoxW(ptr::null_mut(),text.as_ptr(),title.as_ptr(),MB_OK|MB_ICONWARNING);}
 }
+#[cfg(windows)]
 pub fn pick(subtitle:bool)->Result<Option<PathBuf>>{
     let filter=if subtitle{"Subtitle files\0*.srt;*.ass;*.ssa;*.vtt;*.sub\0All files\0*.*\0\0"}else{"Media files\0*.mkv;*.mp4;*.m4v;*.webm;*.mov;*.avi;*.mpg;*.ts;*.m2ts;*.flac;*.mp3;*.m3u8\0All files\0*.*\0\0"};
     dialog(filter)
 }
+#[cfg(windows)]
 pub fn pick_caption_font()->Result<Option<PathBuf>>{
     dialog("Caption fonts\0*.ttf;*.otf\0\0")
 }
+#[cfg(windows)]
 pub fn pick_playlist()->Result<Option<PathBuf>>{
     dialog("Channel playlists\0*.m3u;*.m3u8\0All files\0*.*\0\0")
 }
+#[cfg(windows)]
 fn dialog(filter:&str)->Result<Option<PathBuf>>{
     let filter=filter.encode_utf16().collect::<Vec<_>>();
     let mut value=vec![0u16;32768];
@@ -35,6 +49,7 @@ fn dialog(filter:&str)->Result<Option<PathBuf>>{
     String::from_utf16(&value[..n]).map(|s|Some(PathBuf::from(s))).map_err(|_|"Windows returned an unreadable path.".into())
 }
 // The ZIP and separate preview launcher keep their existing storage contract.
+#[cfg(windows)]
 fn preview_data(exe:&Path)->PathBuf {
     exe.with_file_name("Kinno Preview Data")
 }
@@ -105,6 +120,7 @@ pub fn external(raw:&str)->Result<url::Url>{
         ||raw.len()>8192||raw.chars().any(char::is_control){return Err(BAD.into())}
     Ok(u)
 }
+#[cfg(windows)]
 pub fn reduced_motion()->bool{
     use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW,SPI_GETCLIENTAREAANIMATION};
     let mut enabled=1i32;
@@ -119,6 +135,7 @@ pub fn direct_video(raw:&str)->bool{
 }
 /// Only called after an explicit confirmation. Don't pass a web address
 /// through cmd.exe or a command-line string. Review builds never open it.
+#[cfg(windows)]
 pub fn open_https(raw:&str)->Result<()>{
     use windows_sys::Win32::{System::Com::{CoInitializeEx,CoUninitialize,COINIT_APARTMENTTHREADED},UI::Shell::ShellExecuteW};
     let u=external(raw)?;
@@ -146,6 +163,7 @@ fn handoff_requires_an_https_destination(){
 /// A browser approval should return to this executable and storage owner.
 /// A portable preview running alongside a registered client cannot assume
 /// ownership of that client's links. Query the open verb without changing it.
+#[cfg(windows)]
 pub fn owns_callback(root:&Path,scheme:&str)->bool{
     use windows_sys::Win32::UI::Shell::{ASSOCF_IS_PROTOCOL,ASSOCSTR_COMMAND,AssocQueryStringW};
     if !matches!(scheme,"nuvio"|"nuviofork"){return false}
@@ -162,10 +180,12 @@ pub fn owns_callback(root:&Path,scheme:&str)->bool{
     let Some(len)=buf.iter().position(|c|*c==0)else{return false};
     status==0&&String::from_utf16(&buf[..len]).is_ok_and(|cmd|callback_command(&exe,&cmd))
 }
+#[cfg(windows)]
 fn callback_command(exe:&Path,command:&str)->bool{
     exe.to_str().is_some_and(|path|command.eq_ignore_ascii_case(&format!("\"{path}\" \"%1\"")))
 }
 #[test]
+#[cfg(windows)]
 fn no_browser_callback_if_owned_by_a_different_client(){
     let exe=Path::new(r"C:\Apps\Kinno 2\kinno.exe");
     assert!(callback_command(exe,r#""C:\Apps\Kinno 2\Kinno.exe" "%1""#));

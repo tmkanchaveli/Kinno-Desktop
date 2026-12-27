@@ -115,7 +115,7 @@ impl Incomplete {
     }
     pub fn message(&self) -> String {
         if self.only_recovered() {
-            return "Some saved positions were past the end. They appear as watched on this PC. Sync stays off until the server sends valid positions.".into();
+            return crate::device_text!("Some saved positions were past the end. They appear as watched on this ", ". Sync stays off until the server sends valid positions.").into();
         }
         format!(
             "Some records need review in {}. Server data is unchanged. Reopen this profile to retry. Sync is off.",

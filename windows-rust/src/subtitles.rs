@@ -56,7 +56,12 @@ pub struct Caption {
 }
 pub fn local(uri: &str) -> bool {
     let lower = uri.trim().to_ascii_lowercase();
-    lower.starts_with('/')
+    // A synced Windows caption path stays local even on a Mac. It must
+    // never be offered to an add-on or interpreted as a remote endpoint.
+    let drive = matches!(lower.as_bytes(), [b'a'..=b'z', b':', b'/' | b'\\', ..]);
+    drive
+        || lower.starts_with(r"\\")
+        || lower.starts_with('/')
         || lower.starts_with("file://")
         || lower.starts_with("content://")
         || lower.starts_with("android.resource://")
@@ -453,6 +458,8 @@ mod tests {
             "android.resource://com.nuvio.app/raw/sample",
             "/storage/Movie.en.srt",
             r"C:\Cinema\test.ass",
+            "D:/Cinema/test.srt",
+            r"\\server\cinema\test.srt",
         ] {
             assert!(local(item))
         }

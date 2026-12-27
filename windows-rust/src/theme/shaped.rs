@@ -2,7 +2,7 @@
 //! texture belongs to this egui context. Never retain names, URLs or strings
 //! in the cache key or in the renderer diagnostics.
 use super::*;
-use crate::translation::windows_text::{needs_shaping, rasterize};
+use crate::translation::native_text::{needs_shaping, rasterize};
 use egui::emath::GuiRounding;
 use std::collections::VecDeque;
 

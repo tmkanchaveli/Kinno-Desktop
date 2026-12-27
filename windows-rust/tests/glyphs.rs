@@ -1,5 +1,7 @@
+#[cfg(windows)]
 use kinno_windows::theme::{self,body,medium,bold};
 
+#[cfg(windows)]
 #[test]
 fn windows_caption_and_profile_names_can_show_georgian(){
     let ctx=eframe::egui::Context::default();
@@ -21,4 +23,17 @@ fn windows_caption_and_profile_names_can_show_georgian(){
             if available{assert!(supports)}
         }
     });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn core_text_draws_georgian_in_regular_and_bold() {
+    use kinno_windows::translation::native_text::{needs_shaping, rasterize};
+    let label = "რეგულარული ქართული";
+    assert!(needs_shaping(label));
+    for weight in [400, 600, 700] {
+        let mask = rasterize(label, weight, 20., 400, 1).unwrap();
+        assert!(mask.alpha.iter().any(|&alpha| alpha > 0));
+        assert!(!mask.rtl && !mask.clipped);
+    }
 }

@@ -81,7 +81,7 @@ impl Account{
 }
 pub fn device_id()->Result<String>{
     use base64::{Engine,engine::general_purpose::URL_SAFE_NO_PAD};
-    let error="Windows couldn't create a device ID.";
+    let error=if cfg!(windows) { "Windows couldn't create a device ID." } else { "Kinno couldn't create a device ID." };
     let mut bytes=URL_SAFE_NO_PAD.decode(instance::nonce().map_err(|_|error)?).map_err(|_|error)?;
     bytes[6]=(bytes[6]&15)|0x40;bytes[8]=(bytes[8]&63)|0x80;
     let hex=bytes.iter().take(16).map(|b|format!("{b:02x}")).collect::<String>();

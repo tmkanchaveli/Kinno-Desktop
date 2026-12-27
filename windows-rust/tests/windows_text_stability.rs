@@ -1,3 +1,4 @@
+#![cfg(windows)]
 //! Count only resources of this isolated Rust test process. No desktop/DC.
 use kinno_windows::translation::windows_text::rasterize;
 use windows_sys::Win32::System::Threading::{
