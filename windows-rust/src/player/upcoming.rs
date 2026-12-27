@@ -3,6 +3,52 @@
 use super::*;
 use crate::sourcing::Lookup;
 impl Player {
+    pub(super) fn exit_prompt(&mut self,ctx:&Context,store:&mut Store)->Exit{
+        self.watch_prompt=None;
+        self.next_dismissed=true;
+        self.close(ctx,store)
+    }
+    // Only committed EOF can initiate an unattended switch. Waiting for a
+    // source retries advance(), never this method, so it counts just once.
+    pub(super) fn autoplay(&mut self,ui:&Ui,b:Bounds,store:&mut Store,i:usize)->Exit{
+        let ctx=ui.ctx();
+        if self.unattended<3||!Pref::StillWatching.on(store.data()){
+            self.unattended=self.unattended.saturating_add(1);
+            return self.advance(ctx,store,i,true)
+        }
+        let start=self.watch_prompt.get_or_insert_with(||{
+            focus::request("watch-continue");
+            Instant::now()
+        });
+        let left=60u64.saturating_sub(start.elapsed().as_secs());
+        if left==0{return self.exit_prompt(ctx,store)}
+        let compact=b.h<215.||b.w<440.;
+        let r=Rect::from_center_size(ui.max_rect().center(),vec2(b.inner().min(510.),if compact{158.}else{193.}));
+        let p=ui.painter();
+        p.rect_filled(r,20,SIDE);
+        p.rect_stroke(r,20,Stroke::new(1.,HAIRLINE),StrokeKind::Inside);
+        let a=r.shrink(if compact{12.}else{20.});
+        let top=rect(a.left(),a.top(),a.width(),30.);
+        let title="Are you still watching?";
+        describe(ui,top,title,true);
+        line(p,top,title,bold(if compact{20.}else{23.}),FG);
+        let label=format!("Up next · {}",self.title.episodes[i].label());
+        let detail=rect(a.left(),a.top()+32.,a.width(),22.);
+        describe(ui,detail,&label,false);line(p,detail,&label,medium(16.),FG);
+        let timer=format!("Player closes in {left} s");
+        let time=detail.translate(vec2(0.,23.));
+        describe(ui,time,&timer,false);line(p,time,&timer,body(15.),DIM);
+        let width=(a.width()-10.)*0.5;
+        if text_button(ui,"watch-continue",rect(a.left(),a.bottom()-47.,width,46.),"Continue",Tone::Primary){
+            self.watch_prompt=None;
+            self.unattended=0;
+            return self.advance(ctx,store,i,true)
+        }
+        if text_button(ui,"watch-exit",rect(a.right()-width,a.bottom()-47.,width,46.),"Exit player",Tone::Neutral){
+            return self.exit_prompt(ctx,store)
+        }
+        Exit::Stay
+    }
     pub fn take_lookup(&mut self,i:usize)->Option<Lookup>{
         self.upcoming.take().filter(|(n,_)|*n==i).map(|v|v.1)
     }

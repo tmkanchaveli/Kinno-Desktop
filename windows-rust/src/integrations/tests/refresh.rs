@@ -549,6 +549,7 @@ fn all_active_providers_refresh_history_without_populating_or_committing_library
             }
             match (provider, call.route()) {
                 (Trakt, "/users/settings") => identity(),
+                (Trakt, "/sync/last_activities") => err(404),
                 (Trakt, "/sync/history/movies") => ok(
                     json!([{"movie":{"ids":{"imdb":"tt1234567"},"title":"Title"},"watched_at":1700000000}]),
                 ),
@@ -634,6 +635,7 @@ fn provider_history_fails_atomically_and_retries_without_overwriting_newer_progr
             ok(json!([{"movie":{"ids":{"imdb":"tt1234567"}},"watched_at":1700000000}]))
         }
         "/sync/history/episodes" if round == 1 => err(503),
+        "/sync/last_activities" => err(405),
         "/sync/history/episodes" | "/sync/playback/episodes" | "/sync/playback/movies" => {
             ok(json!([]))
         }
@@ -666,11 +668,12 @@ fn provider_history_fails_atomically_and_retries_without_overwriting_newer_progr
         .unwrap();
     p.tracking.progress = Some(MdbList);
     assert!(stale.apply(&mut p).is_err());
-    assert_eq!(server.finish(), 23);
+    assert_eq!(server.finish(), 28);
 }
 #[test]
 fn conflicting_local_aliases_stop_provider_history_without_any_partial_insert() {
     let server = Server::new(move |call| match call.route() {
+        "/sync/last_activities" => err(404),
         "/users/settings" => identity(),
         "/sync/history/movies" => ok(json!([
             {"movie":{"ids":{"tmdb":1}},"watched_at":1700000000},
@@ -737,6 +740,7 @@ fn disconnected_preferences_never_authorize_a_replacement_account() {
     let id = Arc::new(AtomicUsize::new(4));
     let current = id.clone();
     let mut server = Server::new(move |call| match call.route() {
+        "/sync/last_activities" => err(404),
         "/users/settings" => ok(
             json!({"user":{"ids":{"trakt":current.load(Ordering::Acquire)},"username":"Same display"}}),
         ),
@@ -823,7 +827,7 @@ fn disconnected_preferences_never_authorize_a_replacement_account() {
         .enqueue(Trakt, &movie(), None, Action::Watched(true))
         .unwrap();
     assert_eq!(p.tracking.pending(Trakt), 1);
-    assert_eq!(server.finish(), 12);
+    assert_eq!(server.finish(), 14);
 }
 #[test]
 fn kinno_fallback_requires_independent_account_and_profile_consent() {

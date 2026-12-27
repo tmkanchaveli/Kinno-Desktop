@@ -151,11 +151,12 @@ impl Setup{
 pub fn section(page:&Page)->Option<Section>{
     match *page{
         Page::Network(n)=>Some(Section::Network(n)),Page::Genre(i)=>Some(Section::Genre(i)),
-        Page::Shelf(i)=>Some(Section::Shelf(i)),_=>None
+        Page::Shelf(i)=>Some(Section::Shelf(i)),Page::Explore(choice)=>choice.source.map(Section::Shelf),_=>None
     }
 }
 #[derive(Default)]
 pub struct Discovery{
+    titles:crate::browse::catalog::Lookup,
     scope:String,cache:Cache,scope_error:Option<String>,
     wanted:BTreeMap<Section,usize>,
     pending:BTreeMap<Section,(usize,Option<Ticket<tmdb::Page>>)>,
@@ -187,7 +188,11 @@ impl Discovery{
                 return Err(e);
             }
         }
-        let active=|s:Section|!s.replaced(store.data().active())&&(section(page)==Some(s)||page==&Page::Home&&match s{
+        if let Some(client)=&client{
+            self.titles.tick(ctx,pool,store.data().active(),client);
+        }
+        let all=matches!(page,Page::Explore(filter) if filter.source.is_none());
+        let active=|s:Section|!s.replaced(store.data().active())&&(section(page)==Some(s)||all&&matches!(s,Section::Shelf(_))||page==&Page::Home&&match s{
             Section::Genre(i)=>i==genre,Section::Network(n)=>n==network,_=>true
         });
         let mut completed=vec![];
@@ -321,6 +326,15 @@ impl Discovery{
             self.request(ui,s,1)
         }
     }
+    pub fn prepare_explore(&mut self,ui:&Ui,d:&Data,media:usize)->bool{
+        if self.scope_error.is_some()||!tmdb::home_enabled(d){return false}
+        let p=d.active();
+        let next=kinno_windows::labels::SHELVES.iter().enumerate()
+            .filter(|(_,s)|media==0||s.3==["","movie","series"][media])
+            .map(|(i,_)|Section::Shelf(i)).find(|s|!s.replaced(p)&&p.discovery.row(*s).is_none()&&!self.errors.contains_key(s));
+        if let Some(s)=next{self.request(ui,s,1)}
+        next.is_some()
+    }
     fn request(&mut self,ui:&Ui,s:Section,n:usize){
         if self.pending.contains_key(&s)||self.wanted.contains_key(&s){return}
         self.errors.remove(&s);
@@ -366,7 +380,7 @@ impl Discovery{
     }
     pub fn reserved(&mut self,ui:&mut Ui,b:Bounds,d:&Data,s:Section,empty:bool,id:&str){
         let area=rect(b.side,ui.cursor().top(),b.inner(),395.);
-        let near=area.intersects(ui.clip_rect().expand2(vec2(0.,200.)));
+        let near=area.intersects(ui.clip_rect().expand2(vec2(0.,440.)));
         if near{
             let mut body=ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect(b.side-4.,area.top(),b.inner()+8.,0.)));
             self.status(&mut body,d,s);
@@ -375,7 +389,7 @@ impl Discovery{
         if empty{
             let wide=matches!(s,Section::Network(_)|Section::Genre(_));
             let size=crate::browse::selector::size(b);
-            let r=slot(ui,if d.active().discovery.row(s).is_some_and(|r|!r.partial){114.}else if wide{size.y+29.}else{270.});
+            let r=slot(ui,if d.active().discovery.row(s).is_some_and(|r|!r.partial){114.}else if wide{crate::browse::rail_height(size.y)}else{270.});
             if !near{return}
             if d.active().discovery.row(s).is_some_and(|r|!r.partial){
                 let msg=match s{Section::Network(_)=>"No released series here yet.",_=>"No titles are available yet."};
@@ -393,7 +407,7 @@ impl Discovery{
         }
     }
     pub fn more(&mut self,ui:&mut Ui,d:&Data,s:Section){
-        if !tmdb::home_enabled(d)||s.replaced(d.active())||self.pending.contains_key(&s)||self.errors.contains_key(&s){return}
+        if !tmdb::home_enabled(d)||s.replaced(d.active())||self.pending.contains_key(&s)||self.wanted.contains_key(&s)||self.errors.contains_key(&s){return}
         if let Some(row)=d.active().discovery.row(s)&&!row.partial&&let Some(n)=row.next{
             let r=slot(ui,65.);
             if text_button(ui,"more-discovery",rect(r.center().x-85.,r.top()+6.,170.,46.),"Show more",Tone::Neutral){self.request(ui,s,n)}

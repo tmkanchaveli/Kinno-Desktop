@@ -96,7 +96,7 @@ impl Panel{
                 }
                 let r=if inline{rect(r.right()-148.,r.top(),148.,52.)}else{slot(ui,58.)};
                 let w2=if inline{148.}else if at>0.||can_repeat{(r.width()-10.)/2.}else{w1};
-                if click(ui,"shuffle-sources",rect(r.left(),r.top(),w2,if inline{52.}else{46.}),"Sources",Icon::Grid,true,Tone::Glass){
+                if click(ui,"shuffle-sources",rect(r.left(),r.top(),w2,if inline{52.}else{46.}),"Sources",Icon::Sources,true,Tone::Glass){
                     out=Act::Shuffle(t.key(),Some((self.include,i,Pick::Sources)))
                 }
                 if at>0.&&click(ui,"shuffle-start",rect(r.left()+w2+10.,r.top(),w2,46.),"Start over",Icon::Retry,true,Tone::Glass){

@@ -3,10 +3,10 @@ use super::*;
 pub const fn rgb(value:u32)->Color32{
     Color32::from_rgb((value>>16)as u8,(value>>8)as u8,value as u8)
 }
-pub const INK:Color32=rgb(0x1c1007);
-pub const SECTION:Color32=rgb(0x171b22);
-pub const SIDE:Color32=rgb(0x11151c);
-pub const MUTED:Color32=rgb(0x929eae);
+pub const INK:Color32=rgb(0x111111);
+pub const SECTION:Color32=rgb(0x202020);
+pub const SIDE:Color32=rgb(0x171717);
+pub const MUTED:Color32=rgb(0xadadad);
 pub const HAIRLINE:Color32=Color32::from_rgba_premultiplied(24,24,24,24);
 /// Two texels, linear sampling. Only finite palette pairs belong in this cache.
 /// Rounded artwork and overlays use identical silhouettes.
@@ -23,17 +23,19 @@ pub fn finish(p:&Painter,r:Rect,curve:u8,top:Color32,bottom:Color32,border:Color
     if border!=CLEAR{p.rect_stroke(r,curve,Stroke::new(1.,border),StrokeKind::Inside);}
 }
 pub fn raised(p:&Painter,r:Rect,curve:u8){
-    finish(p,r,curve,rgb(0x303946),rgb(0x262d38),Color32::from_white_alpha(24))
+    p.rect_filled(r,curve,Color32::from_white_alpha(31));
+    p.rect_stroke(r,curve,Stroke::new(1.,HAIRLINE),StrokeKind::Inside);
 }
 pub fn smoke(p:&Painter,r:Rect,curve:u8){
-    finish(p,r,curve,Color32::from_rgba_unmultiplied(30,36,45,226),Color32::from_rgba_unmultiplied(19,24,31,216),Color32::from_white_alpha(31))
+    p.rect_filled(r,curve,Color32::from_black_alpha(58));
+    raised(p,r,curve);
 }
 pub fn flame(p:&Painter,r:Rect,curve:u8){
-    p.rect_filled(r.translate(vec2(0.,2.)),curve,Color32::from_black_alpha(62));
-    finish(p,r,curve,rgb(0xffb357),rgb(0xff862e),Color32::from_white_alpha(51));
+    p.rect_filled(r,curve,Color32::WHITE);
 }
 pub fn selected(p:&Painter,r:Rect,curve:u8){
-    finish(p,r,curve,rgb(0x61371f),rgb(0x482919),Color32::from_rgba_unmultiplied(255,162,90,175))
+    p.rect_filled(r,curve,ACTIVE);
+    p.rect_stroke(r,curve,Stroke::new(1.,Color32::from_white_alpha(100)),StrokeKind::Inside);
 }
 pub fn hover(p:&Painter,r:Rect,curve:u8,response:&Response){
     if response.is_pointer_button_down_on(){p.rect_filled(r,curve,Color32::from_black_alpha(42));}
@@ -52,9 +54,9 @@ pub fn button_face(p:&Painter,r:Rect,resp:&Response,tone:Tone,curve:u8){
         Tone::Glass=>smoke(p,r,curve),
         Tone::Selected=>selected(p,r,curve),
         Tone::Quiet=>if resp.hovered()||resp.is_pointer_button_down_on(){p.rect_filled(r,curve,Color32::from_white_alpha(13));},
-        Tone::Danger=>finish(p,r,curve,rgb(0x512220),rgb(0x381c1d),Color32::from_rgba_unmultiplied(255,130,110,72)),
+        Tone::Danger=>{p.rect_filled(r,curve,rgb(0x472322));p.rect_stroke(r,curve,Stroke::new(1.,Color32::from_rgba_unmultiplied(255,145,136,68)),StrokeKind::Inside);}
     }
-    hover(p,r,curve,resp);
+    if tone==Tone::Primary&&resp.hovered(){p.rect_filled(r,curve,if resp.is_pointer_button_down_on(){rgb(0xc9c9c9)}else{rgb(0xe9e9e9)});}else{hover(p,r,curve,resp);}
     if resp.hovered()&&!resp.is_pointer_button_down_on()&&tone!=Tone::Quiet{
         p.rect_stroke(r,curve,Stroke::new(1.,Color32::from_white_alpha(66)),StrokeKind::Inside);
     }
@@ -67,7 +69,7 @@ pub struct Brand{
 impl Brand{
     pub fn new(ctx:&Context)->Self{
         let brand=Self::default();
-        let _=brand.image(ctx,"word",1.);
+        let _=brand.image(ctx,"type",1.);
         let _=brand.image(ctx,"mark",1.);
         brand
     }
@@ -116,7 +118,16 @@ impl Brand{
     }
     pub fn paint_key(&self,p:&Painter,r:Rect,key:&str){
         if !r.intersects(p.clip_rect()){return}
-        let base=match key{"word"=>40.,"mark"=>36.,"emby"|"anilist"|"publicmetadb"|"trakt"|"simkl"|"mdblist"=>42.,_=>26.};
+        if key=="word" {
+            // Keep the symbol identical to the narrow toolbar. Align the
+            // lettering by its visual centre, including the dot above the i.
+            let h=r.height().min(r.width()/3.18);
+            let start=r.center().x-1.59*h;
+            self.paint_key(p,rect(start,r.center().y-0.5*h,h,h),"mark");
+            self.paint_key(p,rect(start+1.10*h,r.center().y-0.32*h,2.08*h,0.62*h),"type");
+            return
+        }
+        let base=match key{"type"=>24.,"mark"=>36.,"emby"|"anilist"|"publicmetadb"|"trakt"|"simkl"|"mdblist"=>42.,_=>26.};
         let tex=self.image(p.ctx(),key,r.height()/base);
         let size=tex.size_vec2();
         let scale=(r.width()/size.x).min(r.height()/size.y);

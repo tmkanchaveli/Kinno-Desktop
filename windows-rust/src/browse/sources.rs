@@ -74,7 +74,7 @@ impl Browse{
         let heading=rect(x+pad,16.,w-2.*pad-101.,46.);
         line(&p,heading,"Choose a source",bold(if w<444.{23.}else{27.}),FG);
         describe(ui,heading,"Choose a source",true);
-        if click(ui,"back",rect(b.w-pad-44.,17.,44.,44.),"Back",Icon::Close,false,Tone::Neutral){return Act::Back}
+        if click(ui,"back",rect(b.w-pad-44.,17.,44.,44.),"Back",Icon::Back,false,Tone::Neutral){return Act::Back}
         if !self.source_key.as_ref().is_some_and(|(k,n)|k==key&&*n==i){
             self.reset_picker();
             self.source_key=Some((key.into(),i));
@@ -82,7 +82,7 @@ impl Browse{
         let choices=selection::choices(d,t,i);
         let open=self.finding_release;
         if !choices.is_empty()||open{
-            let clicked=click(ui,"source-find",rect(b.w-pad-94.,17.,44.,44.),if open{"Clear filter"}else{"Find by quality, provider or language"},Icon::Search,false,if open{Tone::Selected}else{Tone::Neutral});
+            let clicked=click(ui,"source-find",rect(b.w-pad-94.,17.,44.,44.),if open{"Clear filter"}else{"Find by quality, provider or language"},if open{Icon::Close}else{Icon::Search},false,if open{Tone::Selected}else{Tone::Neutral});
             let key=ui.input_mut(|i|i.consume_key(Modifiers::CTRL,egui::Key::F));
             if key||clicked{
                 self.finding_release=key||!open;
@@ -408,12 +408,12 @@ fn source_button(ui:&Ui,id:&str,area:Rect,item:&Source,layout:&ReleaseLayout<'_>
     let p=ui.painter();
     let r=area.shrink(1.);
     let hot=resp.has_focus()||resp.hovered();
-    p.rect_filled(r,13,if hot{HOVER}else{SECTION});
-    p.rect_stroke(r,13,Stroke::new(1.,HAIRLINE),StrokeKind::Inside);
-    let play=Rect::from_center_size(r.left_center()+vec2(33.,0.),Vec2::splat(38.));
+    p.rect_filled(r,9,if hot{HOVER}else{SECTION});
+    p.rect_stroke(r,9,Stroke::new(1.,HAIRLINE),StrokeKind::Inside);
+    let play=Rect::from_center_size(r.left_center()+vec2(33.,0.),Vec2::splat(34.));
     let face=press(play,&resp);
     if let Some(tex)=logo{
-        raised(p,face,12);
+        raised(p,face,8);
         let ratio=tex.aspect_ratio().clamp(0.1,10.);
         let size=if ratio>1.{vec2(32.,32./ratio)}else{vec2(32.*ratio,32.)};
         p.image(tex.id(),Rect::from_center_size(face.center(),size),Rect::from_min_max(Pos2::ZERO,pos2(1.,1.)),Color32::WHITE);
@@ -422,11 +422,11 @@ fn source_button(ui:&Ui,id:&str,area:Rect,item:&Source,layout:&ReleaseLayout<'_>
             flame(p,badge,10);icon(p,badge.center(),11.,INK,glyph);
         }
     }else{
-        if hot{flame(p,face,19)}else{raised(p,face,19)}
-        icon(p,face.center(),18.,if hot{INK}else{ACCENT},glyph);
+        if hot{flame(p,face,17)}else{raised(p,face,17)}
+        icon(p,face.center(),16.,if hot{INK}else{FG},glyph);
     }
     layout.paint(p,area);
-    if resp.has_focus(){outline(p,area,14)}
+    if resp.has_focus(){outline(p,area,11)}
     label_tooltip(resp,&description)
 }
 #[test]
@@ -508,8 +508,8 @@ fn release_badges_wrap_and_respect_custom_position(){
 /// never modifies history or creates a profile preference.
 fn start_position(ui:&Ui,r:Rect,seconds:f64,restart:&mut bool){
     let p=ui.painter();
-    p.rect_filled(r,25,BG);
-    p.rect_stroke(r,25,Stroke::new(1.,HAIRLINE),StrokeKind::Inside);
+    p.rect_filled(r,10,BG);
+    p.rect_stroke(r,10,Stroke::new(1.,HAIRLINE),StrokeKind::Inside);
     let split=r.left()+r.width()*0.55;
     let resume=format!("Resume at {}",time(seconds));
     let left=rect(r.left()+2.,r.top()+2.,split-r.left()-3.,r.height()-4.);
@@ -527,16 +527,16 @@ fn start_position(ui:&Ui,r:Rect,seconds:f64,restart:&mut bool){
             focus::request(if value{"resume-at"}else{"from-zero"});
             ui.ctx().request_repaint();
         }
-        let bg=face.shrink(1.);
-        button_face(p,bg,&resp,if selected{Tone::Selected}else{Tone::Quiet},22);
-        let fg=if selected{FOCUS}else if resp.hovered(){FG}else{DIM};
-        let font=medium(if r.width()<380.{14.}else{15.});
+        let bg=face.shrink(2.);
+        button_face(p,bg,&resp,if selected{Tone::Selected}else{Tone::Quiet},8);
+        let fg=if selected||resp.hovered(){FG}else{DIM};
+        let font=medium(if r.width()<380.{13.}else{13.5});
         let width=p.layout_no_wrap(label.to_owned(),font.clone(),fg).size().x;
         let symbol_room=width+44.<face.width();
         let x=face.center().x-(width+if symbol_room{25.}else{0.})*0.5;
-        if symbol_room{icon(p,pos2(x+9.,r.center().y),18.,fg,symbol)}
+        if symbol_room{icon(p,pos2(x+9.,r.center().y),16.,fg,symbol)}
         let start=(x+if symbol_room{25.}else{0.}).max(face.left()+5.);
         line(p,rect(start,face.top(),face.right()-start-4.,face.height()),label,font,fg);
-        if resp.has_focus(){outline(p,face,23)}
+        if resp.has_focus(){outline(p,face,10)}
     }
 }

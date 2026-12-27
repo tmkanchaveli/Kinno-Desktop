@@ -196,7 +196,7 @@ impl Editor{
     fn overview(&mut self,ui:&mut Ui)->Change{
         let v=&mut self.work;
         name(ui,v,"title","set-name","Collection name");
-        option(ui,v,"pinToTop","pin-set","Pin above other catalog rows",false);
+        if sets::on_home(id(v)){option(ui,v,"pinToTop","pin-set","Pin above other catalog rows",false)}
         section(ui,"Inside a folder");
         choose(ui,v,"viewMode","layout",&[("TABBED_GRID","Tabs"),("ROWS","Rows")]);
         if !matches!(text(v,"viewMode"),"ROWS"|"FOLLOW_LAYOUT"){
@@ -298,7 +298,7 @@ impl Editor{
                 let key=if let Some(preview)=&self.preview{preview.clone()}
                     else if text(f,"coverImageUrl")==text(&folder.old,"coverImageUrl"){first_art(d,f)}
                     else{String::new()};
-                art.paint(ui.painter(),mat,&key,title(f),11);
+                paint_cover(ui.painter(),art,mat,&key,title(f),11);
                 Change::None
             }
             Step::Pick=>self.pick(ui,d),

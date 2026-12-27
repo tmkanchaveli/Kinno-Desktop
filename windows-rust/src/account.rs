@@ -555,6 +555,32 @@ impl AccountPage {
         } else {
             use crate::viewers::portraits::{Face, Grid};
             let mut grid = Grid::chooser(ui, d.profiles.len());
+            let sync = d.profiles.iter().any(|v| d.previously_enabled(v, data));
+            let status = if sync { "Sync on for marked profiles" } else { "Sync off" };
+            let mut account = d.email.clone();
+            if d.host() != OFFICIAL {
+                account.push_str("   ·   ");
+                account.push_str(&service_name(d.host()));
+            }
+            let width = ui.available_width() - 8.;
+            let mut caption = format!("{account}   ·   {status}");
+            if text_width(ui.painter(), &caption, body(14.)) > width {
+                caption = format!("{account}\n{status}");
+            }
+            let mut job = eframe::egui::text::LayoutJob::simple(caption, body(14.), DIM, width);
+            job.halign = Align::Center;
+            let galley = ui.painter().layout_job(job);
+            ui.add_space(2.);
+            let r = slot(ui, galley.size().y + 6.);
+            ui.painter().galley(r.center_top(), galley, DIM);
+            let status_area = Rect::from_min_max(r.center_top(), r.right_bottom());
+            describe(ui, Rect::from_min_max(r.left_top(), r.center_bottom()), &account, false);
+            describe(ui, status_area, if sync {
+                "Only profiles marked Sync on will sync changes."
+            } else {
+                "Open a profile to read its library and progress. Sync stays off."
+            }, false);
+            ui.add_space(if ui.clip_rect().height() < 480. { 14. } else { 26. });
             for (index, v) in d.profiles.iter().enumerate() {
                 let duplicate = d
                     .profiles
@@ -604,31 +630,6 @@ impl AccountPage {
             if let Some(e) = &self.error {
                 note(ui, e, ERROR)
             }
-            let sync = d.profiles.iter().any(|v| d.previously_enabled(v, data));
-            let status = if sync { "Sync on for marked profiles" } else { "Sync off" };
-            let mut account = d.email.clone();
-            if d.host() != OFFICIAL {
-                account.push_str("   ·   ");
-                account.push_str(&service_name(d.host()));
-            }
-            let width = ui.available_width() - 8.;
-            let mut caption = format!("{account}   ·   {status}");
-            if text_width(ui.painter(), &caption, body(14.)) > width {
-                caption = format!("{account}\n{status}");
-            }
-            let mut job = eframe::egui::text::LayoutJob::simple(caption, body(14.), DIM, width);
-            job.halign = Align::Center;
-            let galley = ui.painter().layout_job(job);
-            ui.add_space(if ui.clip_rect().height() < 340. { 6. } else { 16. });
-            let r = slot(ui, galley.size().y + 6.);
-            ui.painter().galley(r.center_top(), galley, DIM);
-            let status_area = Rect::from_min_max(r.center_top(), r.right_bottom());
-            describe(ui, Rect::from_min_max(r.left_top(), r.center_bottom()), &account, false);
-            describe(ui, status_area, if sync {
-                "Only profiles marked Sync on will sync changes."
-            } else {
-                "Open a profile to read its library and progress. Sync stays off."
-            }, false);
         }
         if let Some(slot) = open {
             self.select(ui, pool, slot)
@@ -843,6 +844,7 @@ impl AccountPage {
         }
         let wide = b.w >= 920.;
         let choosing = self.directory.is_some() && self.choice.is_none();
+        let b = if choosing { Bounds::media(ui) } else { b };
         if wide && !choosing {
             crate::browse::setup_backdrop(ui.painter(), art, rect(0., 0., b.w, b.h));
             fade(
@@ -864,15 +866,15 @@ impl AccountPage {
             "Kinno account"
         };
         if choosing {
-            if click(ui, "back", rect(b.side, 18., 44., 44.), "Back", Icon::Back, false, Tone::Neutral) {
+            if click(ui, "back", rect(b.side, 8., 42., 42.), "Back", Icon::Back, false, Tone::Glass) {
                 return Act::Back;
             }
-            if b.inner() >= 422. {
-                brand.paint(ui.painter(), rect(b.side + 58., 21., 109., 38.));
+            if b.inner() >= 366. {
+                brand.paint(ui.painter(), rect(b.side + 48., 12., 100., 34.));
             }
-            let switch = rect(b.end - 180., 17., 180., 46.);
-            let refresh = rect(switch.left() - 54., switch.top(), 46., 46.);
-            if click(ui, "refresh-viewers", refresh, "Refresh", Icon::Retry, false, Tone::Neutral) {
+            let switch = rect(b.end - 154., 8., 154., 42.);
+            let refresh = rect(switch.left() - 50., switch.top(), 42., 42.);
+            if click(ui, "refresh-viewers", refresh, "Refresh", Icon::Retry, false, Tone::Glass) {
                 if let Some(dir) = self.directory.take() {
                     self.error = None;
                     self.discovery = Some(pool.submit(ui.ctx(), move |agent, active| dir.refresh(agent, active)));
@@ -899,7 +901,7 @@ impl AccountPage {
             })
         };
         let x = if wide { b.side } else { (b.w - width) * 0.5 };
-        let top = 84.;
+        let top = if choosing { 62. } else { 84. };
         let mut disconnect = false;
         let mut back = false;
         let mode = if failed {

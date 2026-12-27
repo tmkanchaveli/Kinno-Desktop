@@ -1,8 +1,10 @@
 //! A session has its own mailbox and detached event stream. Replacing the session
 //! disconnects both, so old callbacks cannot affect a new title or another profile.
 pub mod chapters;
+pub mod dialogue;
 mod endpoint;
 mod ffi;
+mod startup;
 mod style;
 mod vod;
 use crate::subtitles::{self, Cue, Timeline};
@@ -39,6 +41,8 @@ pub struct Options {
     pub muted: bool,
     pub decoder: Decoder,
     pub network_vod: bool,
+    /// One short-lived companion audio URL for an in-app studio trailer.
+    pub trailer_audio: Option<String>,
     pub audio: String,
     pub secondary_audio: String,
     pub subtitles: String,
@@ -111,6 +115,7 @@ pub struct Snapshot {
     pub buffering: bool,
     pub seeking: bool,
     pub error: Option<String>,
+    pub http_status: Option<u16>,
     pub warning: Option<String>,
     pub codec: String,
     pub decoder: String,
@@ -140,6 +145,7 @@ enum Timing {
 }
 #[derive(Debug)]
 enum Action {
+    Dialogue(dialogue::Request),
     Set(&'static str, String),
     Seek(f64),
     Sub(String),
@@ -268,6 +274,12 @@ impl Options {
             ),
             ("sub-ass-override", "no".into()),
         ];
+        if let Some(audio) = &opts.trailer_audio {
+            if audio.contains([';', '\n', '\r', '\0']) {
+                return Err("The trailer has an invalid audio track.".into());
+            }
+            options.push(("audio-files", audio.clone()));
+        }
         if opts.network_vod {
             // Keep the full forward byte allowance. Rewind has a separate
             // ceiling, adjusted once if the loaded file warrants it.
@@ -499,9 +511,14 @@ fn refresh_tracks(core: &Core, snap: &mut Snapshot) {
             }
             Some(Track {
                 id,
-                kind,
                 language: get("lang").unwrap_or_default(),
-                label: get("title").unwrap_or_default(),
+                // libmpv can put the full remote path in an external audio title.
+                label: if external && kind == "audio" {
+                    String::new()
+                } else {
+                    get("title").unwrap_or_default()
+                },
+                kind,
                 forced: get("forced").as_deref() == Some("yes"),
                 external,
             })
@@ -683,6 +700,13 @@ fn drive(
         return;
     }
     let mut snap = out.lock().unwrap().clone();
+    let mut status = None;
+    let observe_http = source.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    });
+    if observe_http {
+        core.startup_warnings(true);
+    }
     if let Err(e) = core.command(&["loadfile", &source, "replace"]) {
         snap.error = Some(e)
     }
@@ -696,6 +720,7 @@ fn drive(
     let mut preroll = false;
     let mut output_delays = opts.output_delays;
     let mut chapters = chapters::Reader::default();
+    let mut dialogue = dialogue::Monitor::default();
     while !flags.closed() {
         let resting =
             snap.loaded && snap.playing && snap.paused && !snap.seeking && !snap.buffering;
@@ -708,7 +733,11 @@ fn drive(
             }
             Ok(action) => {
                 let result = match action {
+                    Action::Dialogue(request) => dialogue.start(&core, request),
                     Action::Set(key, value) => {
+                        if key == "aid" {
+                            dialogue.cancel(&core);
+                        }
                         let result = core.set(key, &value);
                         if result.is_ok()
                             && snap.style.contains_key(key)
@@ -727,6 +756,7 @@ fn drive(
                         result
                     }
                     Action::Seek(t) => {
+                        dialogue.cancel(&core);
                         core.command(&["seek", &format!("{t:.3}"), "absolute+exact"])
                     }
                     Action::Text(body, title, lang, timing) => {
@@ -747,10 +777,22 @@ fn drive(
         if flags.closed() {
             break;
         }
+        let mut failed = None;
         for _ in 0..64 {
             let Some(notice) = core.next() else { break };
             match notice {
+                Notice::Http(code) => {
+                    if !snap.loaded {
+                        status = Some(code)
+                    }
+                }
                 Notice::Loaded => {
+                    // External captions and later segments are separate
+                    // requests and must never trigger a media-open retry.
+                    if observe_http {
+                        core.startup_warnings(false);
+                        status = None;
+                    }
                     if !snap.loaded
                         && opts.network_vod
                         && let Some(bytes) = vod::rewind_target(|key| {
@@ -842,8 +884,7 @@ fn drive(
                     dirty = true;
                 }
                 Notice::Failure(code) => {
-                    snap.error = Some(format!("This source could not play (mpv {code})."));
-                    dirty = true;
+                    failed = Some(code);
                 }
                 Notice::Stop | Notice::Overflow => {
                     if !snap.eof && snap.error.is_none() {
@@ -854,6 +895,13 @@ fn drive(
                 }
                 Notice::Other => {}
             }
+        }
+        // mpv prioritizes END_FILE over pending log messages. Finish draining
+        // this bounded batch before publishing the immutable terminal error.
+        if let Some(code) = failed {
+            snap.http_status = status;
+            snap.error = Some(startup::message(code, status));
+            dirty = true;
         }
         // Playback position and buffering change frequently. Track, output and
         // preference state refresh on commands/events with a slower fallback.
@@ -940,6 +988,9 @@ fn drive(
                         number(&core, "height") as u32,
                     );
                 }
+            }
+            if dialogue.poll(&core, &snap) {
+                dirty = true;
             }
             if details {
                 last_details = Instant::now();

@@ -14,6 +14,7 @@ pub mod caption_fonts;
 pub mod net;
 pub mod customization;
 pub mod translation;
+pub mod updates;
 pub mod notices;
 pub mod selection;
 

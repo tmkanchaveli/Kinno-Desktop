@@ -42,6 +42,7 @@ impl Episode{
     pub fn code(&self)->String{if self.number==0{String::new()}else{format!("S{} E{}",self.season,self.number)}}
     pub fn label(&self)->String{format!("{}  {}",self.code(),self.title).trim().to_owned()}
 }
+pub const DETAIL_VERSION:u8=2;
 #[derive(Default,Clone,PartialEq,Serialize,Deserialize)]
 #[serde(default)]
 pub struct Title{
@@ -57,13 +58,15 @@ pub struct Title{
     #[serde(skip_serializing_if="BTreeMap::is_empty")]pub cast_photos:BTreeMap<String,String>,
     #[serde(skip_serializing_if="BTreeMap::is_empty")]pub cast_roles:BTreeMap<String,String>,
     #[serde(skip_serializing_if="Option::is_none")]pub detail_version:Option<u8>,
+    #[serde(skip_serializing_if="Vec::is_empty")]pub writer:Vec<String>,
+    #[serde(skip_serializing_if="Vec::is_empty")]pub creator:Vec<String>,
     pub provider:String,pub trailer:String,pub original_language:String,pub rating:String,pub runtime:String,pub cast:Vec<String>,pub director:Vec<String>,pub released:String,pub metadata:bool,
 }
 impl Title{
     // A pre-upgrade detail may have discarded credits and video IDs. Refresh
     // it lazily, without dropping the available episodes if the request fails.
     pub fn needs_metadata(&self)->bool{
-        !self.metadata||self.detail_version.is_none()&&(self.provider=="starter"||self.provider.starts_with("addon-"))
+        !self.metadata||self.detail_version.unwrap_or(0)<DETAIL_VERSION&&(self.provider=="starter"||self.provider.starts_with("addon-"))
     }
     pub fn key(&self)->String{format!("{}:{}",self.kind,self.id)}
     pub fn episode_key(&self,ep:&Episode)->String{format!("{}|{}",self.key(),ep.id)}
@@ -112,23 +115,36 @@ impl Title{
         let prefer_furthest=p.settings.get("upNextFromFurthestEpisode").is_none_or(|v|v!="false");
         let mut newest=None;
         let mut furthest=None;
-        // Compare the record itself for recency. An older partial on a
-        // successor is not a fresh resume after a later completion.
+        let mut partial=None;
         for (i,e) in self.episodes.iter().enumerate(){
             let Some(value)=self.episode_progress(p,e)else{continue};
             if !value.completed&&value.position_ms==0{continue}
             let order=(value.updated_ms,e.season,e.number,value.position_ms,value.completed,i);
             newest=Some(newest.map_or(order,|prev|std::cmp::max(prev,order)));
+            if prefer_furthest&&!value.completed&&e.season>0&&e.number>0{
+                partial=Some(partial.map_or(order,|prev|std::cmp::max(prev,order)));
+            }
             if prefer_furthest&&value.completed&&e.season>0&&e.number>0{
                 let order=(e.season,e.number,value.updated_ms,i);
                 furthest=Some(furthest.map_or(order,|prev|std::cmp::max(prev,order)));
             }
         }
         let Some((_,_,_,_,completed,index))=newest else{
+            if upcoming&&let Some(i)=self.episodes.iter().position(|e|e.season==1&&e.number==1){return i}
             return self.episodes.iter().position(|e|!e.unavailable&&e.season>0)
                 .or_else(||self.episodes.iter().position(|e|!e.unavailable)).unwrap_or(0);
         };
         if !completed{return index}
+        // Rewatching an earlier episode must not move a later resume back.
+        // A newer completion beyond the resume still supersedes it, even
+        // when a subsequent rewatch was the most recent event.
+        if let Some((when,season,number,_,_,resume))=partial
+            && (self.episodes[index].season,self.episodes[index].number)<(season,number)
+            && !self.episodes.iter().any(|e| (e.season,e.number)>=(season,number)
+                && self.episode_progress(p,e).is_some_and(|v|v.completed&&v.updated_ms>when))
+        {
+            return resume
+        }
         let i=furthest.map_or(index,|(_,_,_,i)|i);
         let last=&self.episodes[i];
         if last.number==0{
@@ -430,6 +446,29 @@ mod tests{
         Key::Furthest.set(&mut d,Some("true")).unwrap();assert_eq!(t.watching_index(d.active()),3);
         let other=d.add("Other").unwrap();d.switch(other).unwrap();
         assert_eq!(Key::WatchingStyle.value(&d),"Card");assert!(Key::ResumeAfter.on(&d));assert!(d.active().hidden.is_empty());
+    }
+    #[test]
+    fn earlier_rewatch_keeps_the_latest_resume_across_sparse_seasons(){
+        let t=Title{kind:"series".into(),id:"tt1001".into(),episodes:[(1,3),(2,1),(2,8),(2,9),(2,10)]
+            .map(|(season,number)|Episode{id:format!("tt1001:{season}:{number}"),season,number,..Default::default()}).to_vec(),..Default::default()};
+        let mut p=Profile::default();
+        let key=|i:usize|t.episode_key(&t.episodes[i]);
+        let done=|at|Progress{completed:true,updated_ms:at,..Default::default()};
+        p.progress.insert(key(2),Progress{position_ms:600000,updated_ms:10,..Default::default()});
+        p.progress.insert(key(0),done(40));
+        let original=p.progress.clone();
+        assert_eq!((t.watching_index(&p),t.resume_index(&p)),(2,2));
+        assert!(p.progress==original);
+        p.settings.insert("upNextFromFurthestEpisode".into(),"false".into());
+        assert_eq!(t.resume_index(&p),1);
+        p.settings.clear();
+        p.progress.insert(key(3),done(9));
+        assert_eq!(t.resume_index(&p),2);
+        p.progress.insert(key(3),done(11));
+        assert_eq!(t.watching_index(&p),4);
+        p.progress.remove(&key(3));
+        p.progress.insert(key(2),done(12));
+        assert_eq!(t.resume_index(&p),3);
     }
     #[test]fn conflicts_are_profile_owned(){
         let mut d=Data::default();

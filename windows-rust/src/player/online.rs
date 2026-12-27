@@ -134,7 +134,7 @@ impl Player{
     pub(super) fn caption_tick(&mut self,ctx:&Context,d:&Data){
         if !self.opened||self.session.is_none()||self.ended||self.error.is_some()||self.transport.burned(){return}
         self.applied_caption(ctx,d);
-        self.compare_tick();
+        self.compare_tick(ctx,d);
         let source=&self.sources[self.index];
         if !self.online.checked{
             self.online.checked=true;

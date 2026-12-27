@@ -75,7 +75,7 @@ impl Review{
                 "interrupted":d.active().interrupted.is_some(),"hidden":d.active().hidden.len(),"sync_enabled":d.active().replica.enabled,"auto_sync":d.active().replica.automatic,"checked":d.active().replica.last,
                 "collections":d.active().replica.collections.len(),"queued":d.active().replica.outstanding(d.active()),
                 "history":d.active().history.len(),"pending":d.active().pending.len(),"conflicts":d.active().conflicts.len()},
-            "optics":crate::optics::stats(),"controls":controls,"focus":focus::current(),"scale":scale,
+            "menu":crate::browse::navigation::open(ctx),"controls":controls,"focus":focus::current(),"scale":scale,
             "size":[ctx.viewport_rect().width(),ctx.viewport_rect().height()],"video":video,
             "fullscreen":ctx.input(|i|i.viewport().fullscreen)
         });

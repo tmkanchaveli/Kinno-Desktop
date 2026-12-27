@@ -39,6 +39,8 @@ pub mod ratings;
 pub mod related;
 mod scoped;
 mod sources;
+mod trakt;
+pub use trakt::SyncProgress;
 pub fn migrate(p: &mut Profile, legacy: &crate::storage::Legacy) -> Result<()> {
     migration::migrate(p, legacy)?;
     badges::migrate(p, legacy);
@@ -151,6 +153,12 @@ struct Login {
 struct Account {
     login: Login,
     snapshot: Option<ArcSnapshot>,
+    // History may be refreshed before the first Library read. Never turn that
+    // operation into implicit list authorization or duplicate a full snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trakt_history: Option<ArcSnapshot>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    trakt_imports: BTreeMap<String, [u64; 4]>,
     changes: VecDeque<Change>,
     reserved: bool,
     last_sent: Option<Change>,
@@ -181,6 +189,8 @@ impl<'de> Deserialize<'de> for ArcSnapshot {
 
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trakt: Option<trakt::State>,
     pub titles: Vec<Title>,
     pub progress: BTreeMap<String, Progress>,
     // A newer resume position must not erase an earlier completion.
@@ -218,6 +228,19 @@ impl Tracking {
     }
     pub fn snapshot(&self, p: Provider) -> Option<&Snapshot> {
         Some(&self.accounts.get(&p)?.snapshot.as_ref()?.0)
+    }
+    /// Public title identifiers from the current connection, including a
+    /// history-only refresh. Looking up an alias does not import the list.
+    pub fn trakt_titles(&self) -> &[Title] {
+        if !self.connected(Trakt) {
+            return &[];
+        }
+        let account = &self.accounts[&Trakt];
+        account
+            .snapshot
+            .as_ref()
+            .or(account.trakt_history.as_ref())
+            .map_or(&[], |s| s.0.titles.as_slice())
     }
     pub fn pending(&self, p: Provider) -> usize {
         self.accounts.get(&p).map_or(0, |a| a.changes.len())
@@ -412,6 +435,21 @@ impl Job {
         })
     }
     pub fn sync(p: &Profile, provider: Provider) -> Result<Self> {
+        let mut job = Self::prepare(p, provider)?;
+        if provider == Trakt
+            && let Request::Sync(plan) = &mut job.request
+        {
+            plan.trakt = Some(trakt::Plan::new(p));
+        }
+        Ok(job)
+    }
+    pub fn progress(&self) -> Option<SyncProgress> {
+        match &self.request {
+            Request::Sync(plan) => Some(plan.trakt.as_ref()?.progress.clone()),
+            _ => None,
+        }
+    }
+    fn prepare(p: &Profile, provider: Provider) -> Result<Self> {
         let scope = Scope::new(p, provider)?;
         if !p.tracking.connected(provider) {
             return Err(MISSING.into());
@@ -441,7 +479,7 @@ impl Job {
         retry: bool,
         automatic: bool,
     ) -> Result<Self> {
-        let mut job = Self::sync(p, provider)?;
+        let mut job = Self::prepare(p, provider)?;
         if let Some(change) = p
             .tracking
             .accounts
@@ -602,6 +640,7 @@ impl Reply {
                     account.login = self.login;
                     account.retry_ms = self.retry_ms;
                     if let Some(snapshot) = snapshot {
+                        account.trakt_history = None;
                         account.snapshot = Some(ArcSnapshot(Arc::new(snapshot)));
                         // A single-list reveal only replaces that destination.
                         if let Some(key) = self.revealed_list {
@@ -699,6 +738,39 @@ pub fn local_key(p: &Profile, title: &Title) -> Result<Option<String>> {
     Ok(target(p, &aliases(p), title)?.map(|i| p.titles[i].key()))
 }
 
+// Browsing can open either catalog listing of a verified pair. This is not
+// permission to import data into either one. Keep local_key and project strict.
+fn browse_target(
+    p: &Profile,
+    index: &AliasIndex<'_>,
+    title: &Title,
+    provider: Provider,
+) -> Result<Option<usize>> {
+    target(p, index, title).or_else(|error| {
+        let Some((imdb, tmdb)) = (provider == Trakt)
+            .then(|| linked_title_pair(p, title, true))
+            .flatten()
+        else {
+            return Err(error);
+        };
+        if p.hidden.contains(&p.titles[imdb].id) || p.hidden.contains(&p.titles[tmdb].id) {
+            return Err(error);
+        }
+        Ok(Some(if p.saved.contains(&p.titles[imdb].key()) {
+            imdb
+        } else {
+            tmdb
+        }))
+    })
+}
+
+pub fn preview_key(p: &Profile, title: &Title, provider: Provider) -> Result<Option<String>> {
+    if p.needs_pin() {
+        return Err(STALE.into());
+    }
+    Ok(browse_target(p, &aliases(p), title, provider)?.map(|i| p.titles[i].key()))
+}
+
 /// User-requested additive copy only. Retain private provider data in its
 /// snapshot. Do not flag remote saves as Kinno writes or erase local edits.
 pub fn project(p: &mut Profile, provider: Provider) -> Result<()> {
@@ -727,21 +799,20 @@ fn numbered_series(t: &Title) -> bool {
             .all(|e| e.id == format!("{}:{}:{}", t.id, e.season, e.number))
 }
 
-// A single Trakt history item can establish the exact IMDb/TMDB pair even
-// when one local catalog entry is only a stub. Never infer it from names.
-fn linked_history_pair(p: &Profile, title: &Title, trakt_read: bool) -> Option<(usize, usize)> {
+// A Trakt response can establish the exact IMDb/TMDB pair even when one
+// local catalog entry is only a stub. Never infer it from names.
+fn linked_title_pair(p: &Profile, title: &Title, trakt_read: bool) -> Option<(usize, usize)> {
     let from_trakt = trakt_read
         && title
             .external_ids
             .iter()
             .any(|id| id.strip_prefix("trakt:").is_some_and(writes::numeric));
-    if title.episodes.is_empty()
-        || !(numbered_series(title)
-            || from_trakt
-                && title.kind == "movie"
-                && crate::tmdb::imdb(&title.id)
-                && title.episodes.len() == 1
-                && title.episodes[0].id == title.id)
+    if !(numbered_series(title)
+        || from_trakt
+            && title.kind == "movie"
+            && crate::tmdb::imdb(&title.id)
+            && title.episodes.len() == 1
+            && title.episodes[0].id == title.id)
     {
         return None;
     }
@@ -811,14 +882,40 @@ fn project_feed(
     let mut changed = 0;
     let listed: std::collections::BTreeSet<_> =
         feed.lists.iter().flat_map(|l| l.titles.iter()).collect();
+    let mut relevant = 0;
     let targets = {
         let index = aliases(p);
         let mut targets = Vec::new();
         for title in &feed.titles {
+            if progress
+                && !library
+                && feed.trakt.is_some()
+                && !feed
+                    .trakt
+                    .as_ref()
+                    .is_some_and(|s| s.resets.contains_key(&title.key()))
+                && !title
+                    .episodes
+                    .iter()
+                    .any(|e| feed.progress.contains_key(&title.episode_key(e)))
+            {
+                continue;
+            }
+            relevant += 1;
+            if feed
+                .trakt
+                .as_ref()
+                .is_some_and(|s| s.deferred.contains(&title.key()))
+            {
+                if !report_skips {
+                    return Err(trakt::UNMAPPED.into());
+                }
+                continue;
+            }
             match target(p, &index, title) {
                 Ok(i) => targets.push((title, i, None)),
                 Err(error) if progress && !library => {
-                    if let Some((i, other)) = linked_history_pair(p, title, report_skips) {
+                    if let Some((i, other)) = linked_title_pair(p, title, report_skips) {
                         targets.push((title, Some(i), Some(other)));
                     } else if !report_skips {
                         return Err(error);
@@ -831,9 +928,9 @@ fn project_feed(
         }
         targets
     };
-    let skipped = feed.titles.len() - targets.len();
+    let skipped = relevant - targets.len();
     if targets.is_empty() && skipped > 0 {
-        return Err("No progress was imported. Check the conflicting tracker IDs.".into());
+        return Err("No progress was imported. Check the title and episode matches.".into());
     }
     // A second record for the same local title would otherwise be resolved
     // by feed order. Reject any ambiguity before mutating this viewer.
@@ -857,13 +954,16 @@ fn project_feed(
         let k = target.map_or_else(|| title.key(), |i| p.titles[i].key());
         let wanted =
             library && listed.contains(&title.key()) && !p.replica.saved_dirty.contains(&k);
-        if !wanted
-            && (!progress
-                || !title
-                    .episodes
-                    .iter()
-                    .any(|e| feed.progress.contains_key(&title.episode_key(e))))
-        {
+        let reset = feed
+            .trakt
+            .as_ref()
+            .and_then(|s| s.resets.get(&title.key()))
+            .copied();
+        let has_history = title
+            .episodes
+            .iter()
+            .any(|e| feed.progress.contains_key(&title.episode_key(e)));
+        if !wanted && !(progress && (has_history || target.is_some() && reset.is_some())) {
             continue;
         }
         let idx = target.unwrap_or_else(|| {
@@ -875,6 +975,12 @@ fn project_feed(
         }
         if !progress {
             continue;
+        }
+        if let Some(reset) = reset {
+            changed += trakt::apply_reset(p, idx, reset);
+            if let Some(other) = linked {
+                changed += trakt::apply_reset(p, other, reset);
+            }
         }
         let linked = linked.map(|i| p.titles[i].id.clone());
         let t = &mut p.titles[idx];
@@ -952,6 +1058,22 @@ fn project_feed(
             updates.push((key, value));
         }
         for (key, value) in updates {
+            // Two services can record the very same watch at different
+            // runtimes. Keep the local duration, including on a cached read.
+            if feed.trakt.is_some()
+                && !p.pending.contains(&key)
+                && p.replica.external.contains(&key)
+                && p.progress
+                    .get(&key)
+                    .is_some_and(|local| trakt::same_watch_different_runtime(local, &value))
+            {
+                // Older builds recorded this exact incoming endpoint for
+                // review. Never dismiss a different conflict or a local edit.
+                if p.conflicts.get(&key) == Some(&value) {
+                    p.conflicts.remove(&key);
+                }
+                continue;
+            }
             if p.pending.contains(&key) || p.conflicts.contains_key(&key) {
                 if p.progress.get(&key).is_some_and(|v| {
                     v.updated_ms <= value.updated_ms
@@ -975,6 +1097,13 @@ fn project_feed(
             let old = p.progress.get(&key).map_or(0, |v| v.updated_ms);
             p.merge_remote(&key, value);
             if p.progress.get(&key).is_some_and(|v| v.updated_ms > old) {
+                if feed.trakt.is_some()
+                    && title.kind == "series"
+                    && let Some(a) = p.tracking.accounts.get_mut(&Trakt)
+                {
+                    a.trakt_imports
+                        .insert(key.clone(), trakt::receipt(&p.progress[&key]));
+                }
                 p.replica.external.insert(key);
                 changed += 1;
             }

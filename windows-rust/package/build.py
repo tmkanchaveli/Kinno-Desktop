@@ -51,7 +51,7 @@ FONT_NOTICES = {
     'Ubuntu-Light.ttf': 'UFL.txt',
 }
 WINDOWS_DLLS = frozenset("""
-advapi32 avicap32 avrt bcrypt bcryptprimitives cfgmgr32 comdlg32 crypt32 d2d1 dwmapi dwrite
+advapi32 avicap32 avrt bcrypt bcryptprimitives cfgmgr32 comctl32 comdlg32 crypt32 d2d1 dwmapi dwrite
 gdi32 imm32 iphlpapi kernel32 ntdll ole32 oleaut32 opengl32 setupapi shcore shell32 shlwapi
 uiautomationcore user32 uxtheme version winhttp winmm ws2_32
 """.split())
@@ -295,7 +295,7 @@ def notices(checkpoint, destination):
     checksums = {(p['name'], p['version']): p.get('checksum') for p in lock['package']}
     packages = []
     for row in rows:
-        if row.startswith('kinno-windows v0.0.0 '):
+        if row.startswith('kinno-windows v'):
             continue
         match = re.fullmatch(r'([\w-]+) v([\w.+-]+)\|([^|]+)\|([^|]*)', row)
         require(match, 'Unrecognized Cargo registry package or missing license')

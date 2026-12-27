@@ -9,6 +9,9 @@ use kinno_windows::{
 #[derive(Default)]
 pub(super) struct Sync{
     comparing:Option<Ticket<Comparison>>,
+    listening:Option<mpv::dialogue::Probe>,
+    audio:Option<i64>,
+    automatic:bool,
     pub status:String,
     pub captured:Option<i64>,
     query:String,
@@ -16,16 +19,17 @@ pub(super) struct Sync{
     second:bool,
     pages:usize,
 }
-enum Comparison{Fit(Alignment),Within,Uncertain}
+enum Comparison{Fit(Alignment),Within,Uncertain,Missing}
 impl Sync{
-    pub fn busy(&self)->bool{self.comparing.is_some()}
+    pub fn busy(&self)->bool{self.comparing.is_some()||self.listening.is_some()}
     pub fn escape(&mut self)->bool{
         let was=self.captured.take().is_some();
         self.query.clear();self.second=false;self.pages=1;
         was
     }
     pub fn interrupt(&mut self){
-        self.comparing=None;self.escape();self.status.clear()
+        self.comparing=None;self.listening=None;self.audio=None;self.automatic=false;
+        self.escape();self.status.clear()
     }
 }
 fn stamp(ms:i64)->String{
@@ -39,6 +43,13 @@ fn evaluate(cues:&[Cue],reference:&[Cue],flexible:bool,tolerance:i32)->Compariso
     let peak=cues.iter().map(|t|(fit.offset_ms+(fit.scale-1.)*t.start as f64).abs()).fold(0.,f64::max);
     if peak<=tolerance as f64+0.5{Comparison::Within}else{Comparison::Fit(fit)}
 }
+fn dialogue_fit(cues:&[Cue],voice:&[Cue],flexible:bool,tolerance:i32)->Comparison{
+    match subtitles::align_dialogue(cues,voice,flexible){
+        None=>Comparison::Uncertain,
+        Some(fit) if fit.offset_ms.abs()<=tolerance as f64=>Comparison::Within,
+        Some(fit)=>Comparison::Fit(fit),
+    }
+}
 
 impl Player{
     fn reference_track(&self)->Option<i64>{
@@ -48,21 +59,34 @@ impl Player{
         self.snap.tracks.iter().filter(|t|t.kind=="sub"&&!t.external&&!t.forced&&self.snap.text_subs.contains(&t.id))
             .min_by_key(|t|(mpv::language(&t.language)!=lang,t.id)).map(|t|t.id)
     }
+    fn dialogue_track(&self)->Option<i64>{
+        if self.title.kind=="tv"{None}else{self.snap.audio}
+    }
+    fn begin_dialogue(&mut self,d:&Data){
+        let audio=self.dialogue_track();
+        let state=&mut self.online.sync;
+        let (Some(session),Some(id))=(&self.session,audio)else{
+            state.status="No timing reference. Try matching a line.".into();return
+        };
+        state.audio=Some(id);
+        state.listening=Some(session.dialogue(id,Pref::FlexibleSync.on(d)));
+        state.status="Matching dialogue during playback…".into();
+    }
     pub(super)fn begin_comparison(&mut self,ctx:&Context,d:&Data,automatic:bool){
         if !self.has_text()||self.online.busy(){return}
         let Some(track)=&self.online.selected else{return};
         if track.lines.len()<8{return}
-        let Some(reference)=self.reference_track()else{return};
+        self.online.sync.interrupt();
+        self.online.sync.automatic=automatic;
+        let Some(reference)=self.reference_track()else{self.begin_dialogue(d);return};
         let lines=track.lines.clone();
         let mut source=self.sources[self.index].clone();
         source.remote.clear();source.subtitles.clear();
         let flexible=Pref::FlexibleSync.on(d);
         let tolerance=Pref::SyncTolerance.number(d);
         let state=&mut self.online.sync;
-        state.interrupt();
         state.comparing=Some(self.pool.submit(ctx,move|agent,alive|{
-            let times=subtitles::reference(agent,&source,alive,reference).ok_or(
-                if automatic{"No text reference. Match a line instead."}else{"Couldn’t read a timing reference. Try matching a line."})?;
+            let Some(times)=subtitles::reference(agent,&source,alive,reference)else{return Ok(Comparison::Missing)};
             tasks::check(alive)?;
             let cues=lines.iter().map(|v|v.0).collect::<Vec<_>>();
             let outcome=evaluate(&cues,&times,flexible,tolerance);
@@ -70,17 +94,43 @@ impl Player{
             Ok(outcome)
         }));
     }
-    pub(super)fn compare_tick(&mut self){
+    pub(super)fn compare_tick(&mut self,ctx:&Context,d:&Data){
+        if !self.online.sync.busy(){return}
+        if !self.has_text()||self.online.busy()||self.online.sync.automatic&&(!Pref::AutoSync.on(d)||self.intent.delay.abs()>=0.0005){
+            self.online.sync.interrupt();return
+        }
+        let state=&mut self.online.sync;
+        if state.audio.is_some()&&state.audio!=self.snap.audio{
+            state.interrupt();state.status="Audio changed. Try matching again.".into();return
+        }
+        if let Some(probe)=&state.listening{
+            let Some(answer)=probe.take()else{return};
+            state.listening=None;
+            let voice=match answer{Ok(v)=>v,Err(e)=>{state.status=e.into();return}};
+            let Some(track)=self.online.selected.as_ref()else{return};
+            let lines=track.lines.clone();
+            let flexible=Pref::FlexibleSync.on(d);
+            let tolerance=Pref::SyncTolerance.number(d);
+            state.comparing=Some(self.pool.submit(ctx,move|_,alive|{
+                let cues=lines.iter().map(|v|v.0).collect::<Vec<_>>();
+                tasks::check(alive)?;
+                Ok(dialogue_fit(&cues,&voice,flexible,tolerance))
+            }));
+            return
+        }
         let Some(answer)=Ticket::take(&mut self.online.sync.comparing)else{return};
-        if !self.has_text()||self.online.busy(){return}
+        let dialogue=self.online.sync.audio.take().is_some();
         self.online.sync.status=match answer{
+            Ok(Comparison::Missing)=>{self.begin_dialogue(d);return}
             Err(e)=>e,
+            Ok(Comparison::Uncertain) if dialogue=>"No clear dialogue match. Timing unchanged.".into(),
             Ok(Comparison::Uncertain)=>"No reliable match. Timing unchanged.".into(),
             Ok(Comparison::Within)=>"Original timing is within your tolerance.".into(),
             Ok(Comparison::Fit(fit))=>{
                 let Some(mut next)=self.online.selected.as_ref().map(online::TrackText::original)else{return};
                 next.map=Some(fit.timeline);
-                next.label=format!("Auto · {} lines · {:+.2} s",fit.matched,fit.offset_ms/1000.);
+                let label=if dialogue{"Dialogue"}else{"Auto"};
+                next.label=format!("{label} · {} lines · {:+.2} s",fit.matched,fit.offset_ms/1000.);
                 self.queue_caption(next,false,false);
                 String::new()
             }
@@ -129,9 +179,15 @@ impl Player{
             if track.lines.is_empty(){return}
             let second=track.anchors.len()==1;
             let reset=track.map.is_some();
-            let can_compare=reference.is_some()&&track.lines.len()>=8;
+            let can_compare=(reference.is_some()||self.dialogue_track().is_some())&&track.lines.len()>=8;
             if !track.label.is_empty(){note(ui,&track.label,ACCENT)}
-            if !self.online.sync.status.is_empty(){note(ui,&self.online.sync.status,DIM)}
+            if self.online.sync.listening.is_some()&&self.snap.paused{
+                let r=slot(ui,53.);
+                if click(ui,"resume-for-dialogue",r,"Resume to match dialogue",Icon::Play,self.intent.paused,Tone::Neutral){
+                    self.pause();focus::request("cancel-fit")
+                }
+            }
+            else if !self.online.sync.status.is_empty(){note(ui,&self.online.sync.status,DIM)}
             let r=slot(ui,54.);
             if click(ui,"capture-line",r,if second{"Match a later line"}else{"Match a line now"},Icon::Clock,true,Tone::Primary){
                 self.start_mark();return
@@ -142,7 +198,8 @@ impl Player{
                 if text_button(ui,"cancel-fit",r,"Cancel comparison",Tone::Neutral){self.online.sync.interrupt();focus::request("compare-lines")}
             }else if can_compare{
                 let r=slot(ui,63.);
-                if row(ui,"compare-lines",r,"Match automatically","Compare with the video’s text track",Some(Icon::Sliders),None).clicked(){
+                let detail=if reference.is_some(){"Compare with the video’s text track"}else{"Match dialogue during playback"};
+                if row(ui,"compare-lines",r,"Match automatically",detail,Some(Icon::Sliders),None).clicked(){
                     self.begin_comparison(ui.ctx(),d,false);focus::request("capture-line")
                 }
             }
@@ -221,5 +278,13 @@ mod tests{
         assert!(matches!(evaluate(&target,&partial,true,100),Comparison::Fit(_)));
     }
     #[test]fn human_time_rounds_carry(){assert_eq!(stamp(59_998),"1:00.00")}
+    #[test]fn dialogue_honors_tolerance_and_partial_match_policy(){
+        let target=dialogue();
+        let voice=target[2..12].iter().map(|t|Cue{start:t.start+200,end:t.end+200}).collect::<Vec<_>>();
+        assert!(matches!(dialogue_fit(&target,&voice,true,200),Comparison::Within));
+        assert!(matches!(dialogue_fit(&target,&voice,true,100),Comparison::Fit(_)));
+        assert!(matches!(dialogue_fit(&target,&voice,false,100),Comparison::Uncertain));
+        assert!(matches!(dialogue_fit(&target,&[],true,0),Comparison::Uncertain));
+    }
 }
 

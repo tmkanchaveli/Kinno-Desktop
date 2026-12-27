@@ -76,6 +76,7 @@ fn target(
                 .any(|&k| ids[k].is_u64()));
     let login = &p.tracking.accounts.get(&provider).ok_or(MISSING)?.login;
     let c = Change {
+        trakt: None,
         ids,
         movie,
         episode,

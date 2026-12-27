@@ -279,6 +279,17 @@ fn decode(
         if t.poster.contains(['?', '#']) || t.poster.len() > 512 {
             t.poster.clear()
         }
+        if (t.poster.is_empty() || t.art.is_empty())
+            && let Some(id) = posters::imdb(&t)
+            && let Ok((poster, backdrop)) = crate::tmdb::starter::artwork(id)
+        {
+            if t.poster.is_empty() {
+                t.poster = poster;
+            }
+            if t.art.is_empty() {
+                t.art = backdrop;
+            }
+        }
         items.push(t);
         if items.len() == LIMIT {
             break;
@@ -301,9 +312,18 @@ impl Reply {
         let index = aliases(p);
         let mut keys = vec![];
         let mut add = vec![];
+        let mut repairs = vec![];
         for t in self.items {
-            let key = match target(p, &index, &t)? {
-                Some(i) => p.titles[i].key(),
+            // A suggestion is independent of its neighbours. Reuse a confirmed
+            // Trakt pair, but never add a third copy or guess between conflicts.
+            let Ok(matched) = browse_target(p, &index, &t, self.viewer.scope.provider) else {
+                continue;
+            };
+            let key = match matched {
+                Some(i) => {
+                    repairs.push((i, t.poster, t.art));
+                    p.titles[i].key()
+                }
                 None => {
                     let key = t.key();
                     if p.titles
@@ -318,6 +338,16 @@ impl Reply {
             };
             if !keys.contains(&key) {
                 keys.push(key)
+            }
+        }
+        // Only resolved rows can fill empty artwork. Leave local choices intact.
+        for (i, poster, backdrop) in repairs {
+            let old = &mut p.titles[i];
+            if old.poster.is_empty() {
+                old.poster = poster;
+            }
+            if old.art.is_empty() {
+                old.art = backdrop;
             }
         }
         p.titles.extend(add);

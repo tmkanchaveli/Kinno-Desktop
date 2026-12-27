@@ -9,6 +9,7 @@ use time::{Date,macros::format_description};
 
 mod discovery;
 mod metadata;
+mod stills;
 pub mod starter;
 pub fn home_enabled(d:&Data)->bool{configured(d)||starter::active(d)}
 pub mod lists;
@@ -222,6 +223,14 @@ impl Client{
     pub fn search(&self,agent:&ureq::Agent,query:&str)->Result<Vec<Title>>{
         let data=self.get(agent,"search/multi",&[("include_adult","false"),("query",query)])?.ok_or(INVALID)?;
         Ok(data["results"].as_array().ok_or(INVALID)?.iter().take(80).filter_map(|e|self.preview(kind_for(text(e,"media_type"))?,e)).collect())
+    }
+    // Only verify a public catalog ID. No title text or viewing data is sent.
+    pub fn catalog_imdb(&self,agent:&ureq::Agent,movie:bool,id:u32)->Result<Option<String>>{
+        let kind=if movie{"movie"}else{"tv"};
+        let Some(data)=self.get(agent,&format!("{kind}/{id}/external_ids"),&[])? else{return Ok(None)};
+        if number(&data["id"])!=Some(id){return Err(INVALID.into())}
+        let key=text(&data,"imdb_id");
+        Ok(imdb(key).then(||key.to_owned()))
     }
 }
 pub const NOTICE:&str="This product uses the TMDB API but is not endorsed or certified by TMDB.";

@@ -9,27 +9,32 @@ pub(crate) fn size(b: Bounds) -> Vec2 {
 
 pub(super) fn entry(ui: &mut Ui, b: Bounds, id: &str, name: &str) -> bool {
     let r = slot(ui, 60.);
-    let font = medium(15.);
+    let font = medium(13.5);
     let w = (text_width(ui.painter(), name, font.clone()) + 61.).min(b.inner());
     let r = rect(b.side - 2., r.top() + 3., w, 49.);
     let resp = hit(ui, id, r, name, None);
     let p = ui.painter();
-    button_face(p, r.shrink(2.), &resp, Tone::Neutral, 12);
-    if resp.has_focus() { outline(p, r, 14) }
-    icon(p, r.left_center() + vec2(26., 0.), 17., FG, Icon::Grid);
-    line(p, rect(r.left()+41.,r.top(),w-53.,r.height()), name, font, FG);
+    button_face(p, r.shrink2(vec2(2.,5.5)), &resp, Tone::Neutral, 8);
+    if resp.has_focus() { outline(p, r.shrink2(vec2(0.,3.5)), 10) }
+    icon(p, r.left_center() + vec2(24., 0.), 16., FG, Icon::Grid);
+    line(p, rect(r.left()+39.,r.top(),w-53.,r.height()), name, font, FG);
     resp.clicked()
 }
 fn surface(p: &Painter, r: Rect, response: &Response, active: bool, radius: u8) {
     let mat = press(r.shrink(2.), response);
-    let (top, bottom, edge) = if active {
-        (0x90502d, 0x67351f, 0xb47753)
-    } else {
-        (0x242b32, 0x10151b, 0x565c61)
+    let over = response.hovered();
+    let bg = match (active, over) {
+        (true, true) => 72, (true, false) => 62,
+        (false, true) => 44, (false, false) => 28,
     };
-    finish(p, mat, radius, rgb(top), rgb(bottom), CLEAR);
-    p.rect_stroke(mat, radius, Stroke::new(1.4, rgb(edge)), StrokeKind::Inside);
-    hover(p, mat, radius, response);
+    p.rect_filled(mat, radius, Color32::from_gray(bg));
+    let edge = Color32::from_white_alpha(if active { 218 } else if over { 89 } else { 32 });
+    if !response.has_focus() {
+        p.rect_stroke(mat, radius, Stroke::new(if active { 1.5 } else { 1. }, edge), StrokeKind::Inside);
+    }
+    if response.is_pointer_button_down_on() {
+        p.rect_filled(mat, radius, Color32::from_black_alpha(38));
+    }
     if response.has_focus() {
         outline(p, r, radius + 2)
     }
@@ -43,42 +48,36 @@ pub(super) fn tab(
     index: usize,
     active: bool,
 ) {
-    surface(p, r, resp, active, 11);
+    surface(p, r, resp, active, 9);
     let c = r.center();
     if network {
-        let (key, name) = NETWORKS[index];
-        let key = key.to_string();
-        match index {
-            0 => {
-                let width = p.layout_no_wrap(name.into(), medium(15.), FG).size().x;
-                brand.paint_key(
-                    p,
-                    Rect::from_center_size(c - vec2(width / 2. + 2., 0.), vec2(16., 25.)),
-                    &key,
-                );
-                p.text(
-                    c + vec2(10., 0.),
-                    Align2::CENTER_CENTER,
-                    name,
-                    medium(15.),
-                    FG,
-                );
+        let (id, name) = NETWORKS[index];
+        let key = id.to_string();
+        // Symbols and names share a baseline. Size each wordmark optically
+        // inside the same hit target, preserving its original aspect ratio.
+        match id {
+            213 | 3353 | 4330 | 67 | 1112 => {
+                let mark = if id == 213 { vec2(14., 22.) } else { vec2(19., 19.) };
+                let font = medium(13.5);
+                let width = text_width(p, name, font.clone());
+                let gap = 6.;
+                let left = c.x - (width + mark.x + gap) * 0.5;
+                brand.paint_key(p, Rect::from_center_size(pos2(left + mark.x / 2., c.y), mark), &key);
+                p.text(pos2(left + mark.x + gap, c.y), Align2::LEFT_CENTER, name, font, FG);
             }
-            4 | 5 | 8 => {
-                brand.paint_key(
-                    p,
-                    Rect::from_center_size(c - vec2(0., 8.), vec2(42., 14.)),
-                    &key,
-                );
-                p.text(
-                    c + vec2(0., 8.),
-                    Align2::CENTER_CENTER,
-                    name,
-                    medium(13.),
-                    FG,
-                );
+            id => {
+                let height = match id {
+                    2739 => 32.5,
+                    13 => 30.,
+                    56 => 29.,
+                    453 | 49 | 2552 => 21.,
+                    88 | 174 | 4 => 22.,
+                    _ => 24.,
+                };
+                // The Disney+ vector has an asymmetric transparent top margin.
+                let center = if id == 2739 { c - vec2(0., 4.) } else { c };
+                brand.paint_key(p, Rect::from_center_size(center, vec2(86., height)), &key);
             }
-            _ => brand.paint_key(p, Rect::from_center_size(c, vec2(86., 26.)), &key),
         }
     } else {
         let sym = [
@@ -98,10 +97,10 @@ pub(super) fn tab(
         } else {
             GENRES[index].1
         });
-        let font = medium(if name.chars().count() > 10 { 14. } else { 15. });
+        let font = medium(if name.chars().count() > 10 { 13. } else { 13.5 });
         let width = text_width(p,name,font.clone()).min(r.width()-44.);
         let left = c.x - (width + 26.) * 0.5;
-        icon(p, pos2(left + 9., c.y), 18., FG, sym);
+        icon(p, pos2(left + 9., c.y), 16., FG, sym);
         line(p,rect(left+26.,r.top(),width+1.,r.height()),name,font,FG);
     }
 }

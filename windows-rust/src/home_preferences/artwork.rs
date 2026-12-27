@@ -132,6 +132,17 @@ fn present(value: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
 }
 
+#[test]
+fn distinct_fallback_for_vertical_and_wide_cards() {
+    let mut title = Title{poster:"poster".into(),art:"scene".into(),..Default::default()};
+    assert_eq!(card(&title,false,false).fallback,Some("scene"));
+    assert_eq!(card(&title,true,false).fallback,Some("poster"));
+    title.home_art.raw_poster="poster".into();
+    assert_eq!(card(&title,false,false).fallback,Some("scene"));
+    title.home_art.raw_poster="original".into();
+    assert_eq!(card(&title,false,false).fallback,Some("original"));
+}
+
 /// Use the same sequence as WindowsHeroBackdrop. Keep the current image dark
 /// until the chosen key resolves. Video and focus images never participate.
 pub fn hero_images(t: &Title) -> Vec<&str> {
@@ -177,12 +188,14 @@ pub fn card(t: &Title, landscape: bool, always_logo: bool) -> Card<'_> {
     } else {
         primary
     };
-    let fallback = if wide.is_some() {
-        backdrop.or(original).or(primary)
+    let candidates = if wide.is_some() {
+        [backdrop, original, primary]
+    } else if landscape {
+        [original, primary, None]
     } else {
-        original
-    }
-    .filter(|s| Some(*s) != image);
+        [original, backdrop, None]
+    };
+    let fallback = candidates.into_iter().flatten().find(|url| Some(*url) != image);
     let embedded =
         |s: Option<&str>| s.is_some_and(|url| url == art.landscape || url == art.raw_landscape);
     let titled = embedded(image);

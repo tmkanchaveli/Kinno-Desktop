@@ -125,7 +125,13 @@ fn action(i: Interval, all: &[Interval], duration: u64) -> Option<Action> {
     } else {
         i.end_ms
     };
-    let mut target_ms = scene.unwrap_or(end_ms);
+    // A chapter boundary is exact. A later post-credit marker must not
+    // cause a song skip to jump across intervening story chapters.
+    let mut target_ms = if i.provider == "chapters" {
+        end_ms
+    } else {
+        scene.unwrap_or(end_ms)
+    };
     if duration > 0 {
         target_ms = target_ms.min(duration - 1)
     }

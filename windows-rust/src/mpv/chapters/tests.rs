@@ -172,6 +172,84 @@ fn only_whole_labels_classify_and_explicit_opening_demotes_intro() {
 }
 
 #[test]
+fn song_chapters_need_separators_and_obey_normal_duration_bounds() {
+    for (title, kind) in [
+        ("Opening 4 - \"Bon Voyage!\" por Bon-Bon Blanco", Intro),
+        ("OP: Cruel Angel's Thesis", Intro),
+        ("Opening theme 2 | Second Song", Intro),
+        ("op3 (First Light)", Intro),
+        ("ED1—One Day", Outro),
+        ("Ending 13 - \"Dream ship\" por Aiko Ikuta", Outro),
+        ("ED \"Another Song\"", Outro),
+        ("Ending theme – Final Song", Outro),
+    ] {
+        let c = chapters(&[(0, "First scene"), (25_000, title)]);
+        let rows = intervals(&c, 265_000, &[], false);
+        assert_eq!(rows.len(), 1, "{title}");
+        assert_eq!((rows[0].kind, rows[0].start_ms), (kind, 25_000));
+        assert!(intervals(&c, 265_001, &[], false).is_empty());
+    }
+    for title in [
+        "Opening Night",
+        "Ending Of The War",
+        "OP:",
+        "Opening - ",
+        "Edgar",
+        "End of credits",
+    ] {
+        assert!(classify(title).is_none(), "{title}");
+    }
+}
+
+#[test]
+fn ending_song_stops_at_story_even_when_a_later_scene_is_marked() {
+    let c = chapters(&[
+        (0, "Episode"),
+        (120_000, "ED 2 - Song"),
+        (180_000, "Epilogue"),
+        (205_000, "Post-Credits Scene"),
+    ]);
+    let rows = intervals(&c, 240_000, &[], false);
+    let mut state = SkipState::default();
+    let choice = state
+        .update(&rows, 130_000, 240_000, &auto(), true)
+        .unwrap();
+    assert_eq!(choice.target_ms, 180_000);
+}
+
+#[test]
+fn fifteen_minute_credits_do_not_swallow_a_short_scene_even_with_api_timings() {
+    let credits = chapters(&[(0, "Movie"), (5_873_000, "End Credits")]);
+    for length in [318_000, 900_000] {
+        assert_eq!(
+            intervals(&credits, 5_873_000 + length, &[], true)[0].kind,
+            Outro
+        );
+    }
+    assert!(intervals(&credits, 6_773_001, &[], true).is_empty());
+    let c = chapters(&[
+        (0, "Movie"),
+        (5_873_000, "End Credits"),
+        (6_191_000, "Mid-Credit Scene"),
+    ]);
+    let api = [interval(MovieCredits, 5_873_000, 6_194_000)];
+    for source in [&api[..], &[][..]] {
+        let rows = intervals(&c, 6_194_000, source, true);
+        let mut state = SkipState::default();
+        let choice = state
+            .update(&rows, 5_900_000, 6_194_000, &auto(), true)
+            .unwrap();
+        assert!(choice.automatic && choice.post_credits);
+        assert_eq!(choice.target_ms, 6_191_000);
+        assert!(
+            state
+                .update(&rows, 6_191_000, 6_194_000, &auto(), true)
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn episode_prefers_local_and_movie_prefers_service_with_scene_protection() {
     let c = chapters(&[(0, "Intro"), (19230, "Story"), (199000, "End Credits")]);
     let api = [

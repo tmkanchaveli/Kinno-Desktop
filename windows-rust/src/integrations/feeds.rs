@@ -26,7 +26,7 @@ fn first<'a>(v: &'a Value, keys: &[&str]) -> &'a Value {
         .find_map(|k| v.get(k).filter(|v| !v.is_null()))
         .unwrap_or(&Value::Null)
 }
-fn stamp(v: &Value) -> Option<u64> {
+pub(super) fn stamp(v: &Value) -> Option<u64> {
     if let Some(n) = number(v).filter(|n| *n > 0) {
         return Some(if n < 10_000_000_000 { n * 1000 } else { n });
     }
@@ -110,28 +110,24 @@ impl Builder {
                 return Err(INVALID.into());
             }
             let i = self.snapshot.titles.len();
-            let poster = media["images"]["poster"]
-                .get(0)
-                .and_then(|v| v.as_str())
-                .or(media["poster"].as_str())
-                .unwrap_or("");
-            let poster = if poster.starts_with("https://image.tmdb.org/") {
-                poster.to_owned()
-            } else if poster.starts_with("image.tmdb.org/") {
-                format!("https://{poster}")
-            } else {
-                String::new()
-            };
             self.snapshot.titles.push(Title {
                 id: primary.clone(),
                 kind: kind.into(),
-                poster,
                 provider: "tracker".into(),
                 ..Default::default()
             });
             i
         };
         let t = &mut self.snapshot.titles[i];
+        if t.poster.is_empty() {
+            t.poster = public_lists::artwork(&media["images"], &["poster"]);
+            if t.poster.is_empty() {
+                t.poster = public_lists::artwork(media, &["poster"]);
+            }
+        }
+        if t.art.is_empty() {
+            t.art = public_lists::artwork(&media["images"], &["fanart", "thumb", "banner"]);
+        }
         for k in keys {
             if t.id != k && !t.external_ids.contains(&k) {
                 let namespace = |s: &str| s.split_once(':').map_or("imdb", |p| p.0).to_string();
@@ -320,9 +316,21 @@ impl Client<'_> {
     pub(super) fn pages(
         &mut self,
         path: &str,
-        mut add: impl FnMut(&Value) -> Result<()>,
+        add: impl FnMut(&Value) -> Result<()>,
     ) -> Result<()> {
+        self.paged(path, false, add).map(|_| ())
+    }
+    // Only an explicitly optional first page can signal an unsupported
+    // endpoint. A missing later page is always a failed read.
+    fn paged(
+        &mut self,
+        path: &str,
+        optional: bool,
+        mut add: impl FnMut(&Value) -> Result<()>,
+    ) -> Result<bool> {
         let mut expected = None;
+        let mut expected_items = None;
+        let mut seen = 0;
         for page in 1..=256 {
             let join = if path.contains('?') { '&' } else { '?' };
             let size = if self.provider == PublicMetaDb {
@@ -331,9 +339,19 @@ impl Client<'_> {
                 "limit"
             };
             let r = self.fetch(&format!("{path}{join}page={page}&{size}=100"), None, false)?;
+            if optional && page == 1 && matches!(r.code, 404 | 405) {
+                return Ok(false);
+            }
             let count = r.pages;
+            if self.provider == Trakt {
+                if r.page.is_some_and(|n| n != page) || page > 1 && r.items != expected_items {
+                    return Err(INVALID.into());
+                }
+                expected_items = r.items;
+            }
             let data = r.value()?;
             let items = rows(&data)?;
+            seen += items.len();
             let count = count
                 .or_else(|| {
                     number(first(&data, &["totalPages", "total_pages"])).map(|n| n as usize)
@@ -360,13 +378,17 @@ impl Client<'_> {
                 add(row)?;
             }
             if count.map_or(items.len() < 100, |n| page >= n) {
-                return Ok(());
+                if expected_items.is_some_and(|n| n != seen) {
+                    return Err(INVALID.into());
+                }
+                return Ok(true);
             }
         }
         Err(INVALID.into())
     }
 
-    fn trakt(&mut self, b: &mut Builder) -> Result<()> {
+    fn trakt(&mut self, b: &mut Builder, plan: &trakt::Plan) -> Result<()> {
+        plan.progress.set("Reading Trakt lists…");
         let watch = b.list("watchlist", "Watchlist")?;
         for (kind, singular) in [("movies", "movie"), ("shows", "show")] {
             self.pages(
@@ -398,9 +420,10 @@ impl Client<'_> {
                 )?;
             }
         }
-        self.trakt_history(b)
+        self.trakt_history(b, plan, true)
     }
-    fn trakt_history(&mut self, b: &mut Builder) -> Result<()> {
+    fn legacy_history(&mut self, b: &mut Builder, plan: &trakt::Plan) -> Result<()> {
+        plan.progress.set("Reading Trakt history…");
         for (path, finished) in [("history", true), ("playback", false)] {
             for (kind, parent) in [("movies", "movie"), ("episodes", "show")] {
                 self.pages(&format!("/sync/{path}/{kind}?extended=full"), |row| {
@@ -409,7 +432,128 @@ impl Client<'_> {
                 })?;
             }
         }
-        Ok(())
+        plan.map(self, &mut b.snapshot, false)
+    }
+
+    fn trakt_history(&mut self, b: &mut Builder, plan: &trakt::Plan, full: bool) -> Result<()> {
+        plan.progress.set("Checking Trakt activity…");
+        let response = self.fetch("/sync/last_activities", None, false)?;
+        let previous = plan.previous.as_ref().map(|s| s.0.as_ref());
+        let prior_state = previous.and_then(|s| s.trakt.as_ref());
+        // Older bridges return an empty collection for unsupported /sync
+        // routes. Never downgrade a known snapshot or swallow an HTTP failure.
+        if prior_state.is_none()
+            && (matches!(response.code, 404 | 405)
+                || response.code == 200 && response.data.as_array().is_some_and(Vec::is_empty))
+        {
+            return self.legacy_history(b, plan);
+        }
+        let activities = response.value()?;
+        let mut state = trakt::State::from_activity(&activities, plan)?;
+        if !full && let Some(old) = previous {
+            if plan.can_reuse && prior_state.is_some_and(|s| s.matches(&state)) {
+                plan.progress.set("Checking saved viewing progress…");
+                b.snapshot = old.clone();
+                return Ok(());
+            }
+            // Keep the exact saved list keys, aliases and membership. Only
+            // history and playback are being refreshed by this operation.
+            b.snapshot.lists = old.lists.clone();
+            let listed = old
+                .lists
+                .iter()
+                .flat_map(|l| &l.titles)
+                .collect::<BTreeSet<_>>();
+            for t in old.titles.iter().filter(|t| listed.contains(&t.key())) {
+                let i = b.snapshot.titles.len();
+                for id in std::iter::once(&t.id).chain(&t.external_ids) {
+                    if b.indices
+                        .insert(format!("{}:{id}", t.kind), i)
+                        .is_some_and(|n| n != i)
+                    {
+                        return Err(INVALID.into());
+                    }
+                }
+                let mut title = t.clone();
+                if t.kind == "series" {
+                    title.episodes.clear();
+                }
+                b.snapshot.titles.push(title);
+            }
+        }
+        plan.progress.set("Reading watched movies…");
+        let mut watched = BTreeSet::new();
+        let supported = self.paged(
+            "/sync/watched/movies?extended=full",
+            prior_state.is_none(),
+            |row| {
+                let i = b.item(&row["movie"], true, None)?;
+                if !watched.insert(i) {
+                    return Err(INVALID.into());
+                }
+                b.mark(i, row, true)
+            },
+        )?;
+        if !supported {
+            return self.legacy_history(b, plan);
+        }
+        plan.progress.set("Reading watched episodes…");
+        let shows = self.paged(
+            "/sync/watched/shows?extended=full,progress",
+            prior_state.is_none(),
+            |row| {
+                let i = b.item(&row["show"], false, None)?;
+                if !watched.insert(i) {
+                    return Err(INVALID.into());
+                }
+                let reset = if row["reset_at"].is_null() {
+                    0
+                } else {
+                    let ms = stamp(&row["reset_at"])
+                        .filter(|m| *m > 0 && *m <= now() + 86_400_000)
+                        .ok_or(INVALID)?;
+                    state.resets.insert(b.snapshot.titles[i].key(), ms);
+                    ms
+                };
+                for season in rows(&row["seasons"])? {
+                    for ep in rows(&season["episodes"])? {
+                        let ms = stamp(&ep["last_watched_at"]).ok_or(INVALID)?;
+                        if ms < reset {
+                            continue;
+                        }
+                        if !ep["season"].is_null() && ep["season"] != season["number"] {
+                            return Err(INVALID.into());
+                        }
+                        let mut entry = ep.clone();
+                        entry["season"] = season["number"].clone();
+                        b.mark(i, &entry, true)?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        if !shows {
+            self.pages("/sync/history/episodes?extended=full", |row| {
+                let i = b.item(&row["show"], false, None)?;
+                b.mark(i, row, true)
+            })?;
+        }
+        plan.progress.set("Reading paused playback…");
+        for (kind, parent) in [("movies", "movie"), ("episodes", "show")] {
+            self.pages(&format!("/sync/playback/{kind}?extended=full"), |row| {
+                let i = b.item(&row[parent], parent == "movie", None)?;
+                if let Some(reset) = state.resets.get(&b.snapshot.titles[i].key())
+                    && stamp(&row["paused_at"]).ok_or(INVALID)? < *reset
+                {
+                    return Ok(());
+                }
+                b.mark(i, row, false)
+            })?;
+        }
+        if shows {
+            b.snapshot.trakt = Some(state);
+        }
+        plan.map(self, &mut b.snapshot, !full)
     }
 
     fn playback(&mut self, b: &mut Builder) -> Result<()> {
@@ -856,10 +1000,23 @@ impl Client<'_> {
         })?;
         self.playback(b)
     }
-    pub(super) fn read_history(&mut self) -> Result<Snapshot> {
+    pub(super) fn read_history(&mut self, plan: Option<&trakt::Plan>) -> Result<Snapshot> {
         let mut b = Builder::default();
         match self.provider {
-            Trakt => self.trakt_history(&mut b)?,
+            Trakt => {
+                let plan = plan.ok_or(STALE)?;
+                self.trakt_history(&mut b, plan, false)?;
+                if b.snapshot.trakt.is_some() {
+                    let old = plan.previous.as_ref().map(|arc| &arc.0);
+                    let mut snapshot = b.finish();
+                    if let Some(old) = old
+                        && !old.lists.is_empty()
+                    {
+                        snapshot.synced_ms = old.synced_ms;
+                    }
+                    return Ok(snapshot);
+                }
+            }
             Simkl => self.simkl(&mut b)?,
             AniList => self.ani(&mut b)?,
             MdbList => self.mdb_history(&mut b)?,
@@ -929,7 +1086,7 @@ impl Client<'_> {
         }
         let mut b = Builder::default();
         match self.provider {
-            Trakt => self.trakt(&mut b)?,
+            Trakt => self.trakt(&mut b, plan.trakt.as_ref().ok_or(STALE)?)?,
             Simkl => self.simkl(&mut b)?,
             AniList => self.ani(&mut b)?,
             MdbList => self.mdb(&mut b, plan)?,

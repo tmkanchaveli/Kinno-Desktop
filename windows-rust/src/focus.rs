@@ -5,10 +5,45 @@ use std::cell::RefCell;
 struct Focus {
     target:Option<String>, clicked:Option<String>, current:Option<String>,
     viewport:Option<eframe::egui::Vec2>, resized:bool,
-    reveal:bool,order:Vec<Id>,diagnostic:bool, widgets:Vec<(String,Rect)>, contrast:bool,
+    reveal:bool,order:Vec<Id>,home_header:usize,diagnostic:bool, widgets:Vec<(String,Rect)>, contrast:bool,
 }
 thread_local!{static STATE:RefCell<Focus>=RefCell::default();}
 pub fn request(id:impl Into<String>){STATE.with_borrow_mut(|s|s.target=Some(id.into()))}
+pub fn home_body(){STATE.with_borrow_mut(|s|s.home_header=s.order.len())}
+// Default spatial focus can choose a scroll gesture, then change focus
+// after the frame's reveal pass. Navigate the same named controls as Tab
+// while we can still scroll the page and its nested rail in this frame.
+pub fn home_arrows(ctx:&Context){
+    let Some((axis,sign))=ctx.input(|i|{
+        if !i.modifiers.is_none(){return None}
+        [(Key::ArrowDown,1,1.),(Key::ArrowUp,1,-1.),(Key::ArrowRight,0,1.),(Key::ArrowLeft,0,-1.)]
+            .into_iter().find(|(k,_,_)|i.key_pressed(*k)).map(|(_,a,s)|(a,s))
+    })else{return};
+    let Some(id)=ctx.memory(|m|m.focused())else{return};
+    let Some(current)=ctx.read_response(id)else{return};
+    let next=STATE.with_borrow(|s|{
+        if s.target.is_some()||!s.order.contains(&id){return None}
+        // The hero has its own ordered row, including its paging buttons.
+        if axis==0&&matches!(s.current.as_deref(),Some("play"|"details"|"previous"|"next-feature")){return None}
+        let in_header=s.order.iter().take(s.home_header).any(|v|*v==id);
+        s.order.iter().enumerate().filter_map(|(i,&candidate)|{
+            let header=i<s.home_header;
+            if axis==0&&in_header!=header{return None}
+            let r=ctx.read_response(candidate)?.rect;
+            let delta=r.center()-current.rect.center();
+            let forward=sign*delta[axis];
+            let across=delta[1-axis].abs();
+            if forward<=1.||across>forward||axis==0&&!r.y_range().intersects(current.rect.y_range()){return None}
+            // The pinned toolbar can overlap the preceding row on a short
+            // window. Move through the feed before returning to the toolbar.
+            Some((candidate,header&&!in_header,forward+across*0.8))
+        }).min_by(|a,b|a.1.cmp(&b.1).then_with(||a.2.total_cmp(&b.2))).map(|v|v.0)
+    });
+    if let Some(next)=next{
+        ctx.memory_mut(|m|{m.move_focus(FocusDirection::None);m.request_focus(next)});
+        ctx.request_repaint();
+    }
+}
 // The renderer creates scroll gestures and drag handles interleaved with
 // actionable widgets. Traverse the previous frame's actual control order,
 // so Tab has a visible target even across nested horizontal rows.
@@ -62,6 +97,26 @@ pub fn register(id:&str,r:&Response){
 pub fn clear(ctx:&Context){ctx.memory_mut(|m|m.stop_text_input());STATE.with_borrow_mut(|s|s.target=None)}
 
 pub fn take_reveal()->bool{STATE.with_borrow_mut(|s|std::mem::take(&mut s.reveal))}
+/// A pointer-only arrow can disappear on mouse leave or at the row end.
+/// Hand the keyboard to a whole item on the new page without activating it.
+pub fn land_on_page(ctx: &Context, area: Rect, forward: bool) {
+    let target = STATE.with_borrow(|s| s.order.iter().filter_map(|&id| ctx.read_response(id))
+        .filter(|r| area.expand(0.5).contains_rect(r.rect) && r.interact_rect.is_positive())
+        .min_by(|a,b| if forward { a.rect.left().total_cmp(&b.rect.left()) }
+                     else { b.rect.right().total_cmp(&a.rect.right()) }));
+    if let Some(target) = target {
+        target.request_focus();
+        ctx.request_repaint();
+    }
+}
+/// A title may disappear while Details is open. Only apply after the
+/// complete current list has registered its controls.
+pub fn fallback_missing_card(ctx:&Context,fallback:&str){
+    if STATE.with_borrow(|s|s.target.as_deref().is_some_and(|v|v.starts_with("card-"))){
+        request(fallback);
+        ctx.request_repaint();
+    }
+}
 pub fn waiting_for(id:&str)->bool{STATE.with_borrow(|s|s.target.as_deref()==Some(id))}
 
 

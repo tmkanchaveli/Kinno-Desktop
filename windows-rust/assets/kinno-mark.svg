@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Kinno</title>
+  <defs>
+    <linearGradient id="back" x1="53" y1="4" x2="36" y2="35" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ff9c24"/>
+      <stop offset=".52" stop-color="#ff660b"/>
+      <stop offset="1" stop-color="#c13108"/>
+    </linearGradient>
+    <linearGradient id="front" x1="24" y1="34" x2="55" y2="59" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffad24"/>
+      <stop offset=".45" stop-color="#ff7813"/>
+      <stop offset="1" stop-color="#f23c0b"/>
+    </linearGradient>
+    <linearGradient id="stem" x1="6" y1="12" x2="28" y2="48" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffce36"/>
+      <stop offset=".52" stop-color="#ff9815"/>
+      <stop offset="1" stop-color="#ff580a"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#back)" d="M21 25 51.5 4.2C55.1 1.8 59 3.7 59 8.2V15.7C59 20.3 57 23.7 53 26L40.6 33.2 21 40Z"/>
+  <path fill="url(#front)" d="M21 19.8 53 38.2C57 40.5 59 43.9 59 48.5V56C59 60.5 55.1 62.4 51.5 60L21 40Z"/>
+  <path fill="url(#stem)" d="M5 19C5 14.4 6.9 11.4 10.7 8.9L16.6 5C20.7 2.3 25 4.6 25 9.6V41.5L14.1 50.2C9.8 53.6 5 51.2 5 46.1Z"/>
+  <path fill="#fffaf0" d="M20 23.9C20 21 22.6 19.6 25.1 21L41 30.1C42.9 31.2 42.9 33.1 41 34.3L25.1 43.1C22.6 44.5 20 43 20 40.2Z"/>
+</svg>

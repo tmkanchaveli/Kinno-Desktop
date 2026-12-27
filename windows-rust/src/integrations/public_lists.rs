@@ -100,9 +100,12 @@ fn safe_text(v: &Value, limit: usize) -> String {
     text.trim().to_owned()
 }
 
-fn artwork(images: &Value, keys: &[&str]) -> String {
+pub(super) fn artwork(images: &Value, keys: &[&str]) -> String {
     keys.iter()
-        .filter_map(|key| images[*key].as_array())
+        .map(|key| match &images[*key] {
+            Value::Array(values) => values.as_slice(),
+            value => std::slice::from_ref(value),
+        })
         .flat_map(|values| values.iter().take(8))
         .filter_map(Value::as_str)
         .find_map(|raw| {
@@ -120,7 +123,7 @@ fn artwork(images: &Value, keys: &[&str]) -> String {
             let (host, tail) = path.split_once('/')?;
             if !matches!(
                 host,
-                "image.tmdb.org" | "walter.trakt.tv" | "walter-r2.trakt.tv" | "images.trakt.tv"
+                "image.tmdb.org" | "media.trakt.tv" | "walter.trakt.tv" | "walter-r2.trakt.tv" | "images.trakt.tv"
             ) || tail.is_empty()
                 || tail.split('/').any(|s| matches!(s, "." | ".."))
                 || !tail

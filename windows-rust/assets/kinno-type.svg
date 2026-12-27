@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 244 72" width="244" height="72">
+  <title>Kinno lettering for the Windows player</title>
+  <g fill="#fffaf4">
+    <path d="M3 1H13Q16 1 16 4V40L34 21Q36 19 39 19H52Q55 19 53 22L32 44L55 68Q57 71 53 71H40Q37 71 35 69L16 48V68Q16 71 13 71H3Q0 71 0 68V4Q0 1 3 1Z"/>
+    <rect x="60" y="19" width="15" height="52" rx="3.5"/>
+    <path id="n" d="M82 68V43C82 28 92 18 106 18C121 18 130 28 130 43V68Q130 71 127 71H118Q115 71 115 68V43C115 36 112 32 106 32S97 36 97 43V68Q97 71 94 71H85Q82 71 82 68Z"/>
+    <use href="#n" x="55"/>
+    <path fill-rule="evenodd" d="M217 18a27 27 0 1 1 0 54a27 27 0 1 1 0-54Zm0 14a12 13 0 1 0 0 26a12 13 0 1 0 0-26Z"/>
+  </g>
+  <circle fill="#ff9b32" cx="67.5" cy="7.5" r="7.5"/>
+</svg>

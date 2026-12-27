@@ -441,8 +441,13 @@ fn recommendations_use_public_paths_without_identity_and_preserve_existing_metad
                 assert_eq!(c.headers["trakt-api-key"], "unit");
                 assert!(c.path.contains("limit=20"));
                 ok(
-                    json!([{"title":"Existing","ids":{"imdb":"tt1234568"}},{"title":"Existing","ids":{"imdb":"tt1234568"}},
-                    {"title":"Other","ids":{"imdb":"tt1234569"}},{"title":"Itself","ids":{"imdb":"tt1234567"}}]),
+                    json!([{"title":"Existing","ids":{"imdb":"tt1234568"},
+                    "images":{"poster":["media.trakt.tv.invalid/no.jpg","media.trakt.tv/movies/10/medium/cover.webp"],
+                    "fanart":["media.trakt.tv/movies/10/medium/back.webp"]}},
+                    {"title":"Existing","ids":{"imdb":"tt1234568"}},
+                    {"title":"Other","ids":{"imdb":"tt1234569"},
+                    "images":{"poster":["https://media.trakt.tv/a.webp?key=private","//images.trakt.tv/public.jpg"]}},
+                    {"title":"Itself","ids":{"imdb":"tt1234567"}}]),
                 )
             }
             "/search/id" => {
@@ -465,11 +470,15 @@ fn recommendations_use_public_paths_without_identity_and_preserve_existing_metad
         id: "tt1234568".into(),
         kind: "movie".into(),
         name: "Original".into(),
+        art: "fixture:studio".into(),
         ..Default::default()
     });
     let keys = related_read(&p, &movie()).unwrap().apply(&mut p).unwrap();
     assert_eq!(keys, ["movie:tt1234568", "movie:tt1234569"]);
     assert_eq!(p.titles[0].name, "Original");
+    assert_eq!(p.titles[0].poster, "https://media.trakt.tv/movies/10/medium/cover.webp");
+    assert_eq!(p.titles[0].art, "fixture:studio");
+    assert_eq!(p.titles[1].poster, "https://images.trakt.tv/public.jpg");
     let delayed = related_read(
         &p,
         &Title {
@@ -488,6 +497,119 @@ fn recommendations_use_public_paths_without_identity_and_preserve_existing_metad
     assert!(related::Request::new(&p, &movie()).unwrap().is_none());
     assert_eq!(s.finish(), 5)
 }
+
+#[test]
+fn recommendations_keep_order_and_resolve_confirmed_pairs_without_importing_progress() {
+    let mut s = Server::new(|c| {
+        assert_eq!(c.route(), "/shows/tt2222222/related");
+        assert!(!c.headers.contains_key("authorization"));
+        ok(json!([
+            {"title":"First","ids":{"imdb":"tt3333333"}},
+            {"title":"Linked","ids":{"imdb":"tt4444444","tmdb":91,"trakt":50}},
+            {"title":"Wrong film","ids":{"imdb":"tt5555555","tmdb":92,"trakt":51}},
+            {"title":"Last","ids":{"imdb":"tt6666666"}},
+            {"title":"Repeat","ids":{"tmdb":91}},
+            {"title":"Itself","ids":{"imdb":"tt2222222"}}
+        ]))
+    });
+    let mut p = account(&s, Trakt);
+    let paired = Title {
+        kind: "series".into(),
+        id: "tmdb:91".into(),
+        name: "Local title".into(),
+        external_ids: vec!["tt4444444".into()],
+        poster: "fixture:studio".into(),
+        episodes: vec![Episode {
+            id: "tt4444444:1:1".into(),
+            season: 1,
+            number: 1,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let key = paired.episode_key(&paired.episodes[0]);
+    p.record(&key, measured());
+    p.saved.insert(paired.key());
+    let conflicting = Title {
+        kind: "series".into(),
+        id: "tt5555555".into(),
+        external_ids: vec!["tmdb:999".into()],
+        ..Default::default()
+    };
+    p.titles = vec![
+        Title {
+            kind: "series".into(),
+            id: "tt4444444".into(),
+            ..Default::default()
+        },
+        paired.clone(),
+        conflicting.clone(),
+    ];
+    let remote = Title {
+        kind: "series".into(),
+        id: "tt4444444".into(),
+        external_ids: vec!["tmdb:91".into(), "trakt:50".into()],
+        ..Default::default()
+    };
+    assert_eq!(preview_key(&p, &remote, Trakt).unwrap(), Some(paired.key()));
+    assert!(preview_key(&p, &remote, Simkl).is_err());
+    assert!(local_key(&p, &remote).is_err());
+    p.hidden.insert(remote.id.clone());
+    assert!(preview_key(&p, &remote, Trakt).is_err());
+    p.hidden.clear();
+    let before = p.clone();
+    for _ in 0..2 {
+        let keys = related_read(&p, &episode()).unwrap().apply(&mut p).unwrap();
+        assert_eq!(
+            keys,
+            ["series:tt3333333", "series:tmdb:91", "series:tt6666666"]
+        );
+        assert_eq!(p.titles.len(), 5);
+        assert!(p.titles.iter().any(|t| t == &conflicting));
+        assert!(p.titles.iter().any(|t| t.key() == paired.key()
+            && t.poster == paired.poster
+            && t.name == paired.name));
+        assert!(
+            p.saved == before.saved && p.progress == before.progress && p.pending == before.pending
+        );
+        assert!(p.tracking == before.tracking && p.conflicts == before.conflicts);
+        assert!(local_key(&p, &paired).is_err());
+        p.titles.reverse();
+    }
+    assert_eq!(s.finish(), 2);
+}
+
+#[test]
+fn recommendations_skip_contradictory_claims_even_when_every_row_conflicts() {
+    let mut s = Server::new(|_| {
+        ok(json!([
+            {"title":"Other","ids":{"imdb":"tt4444444","tmdb":91,"trakt":50}}
+        ]))
+    });
+    let mut p = account(&s, Trakt);
+    p.titles = vec![
+        Title {
+            id: "tt4444444".into(),
+            external_ids: vec!["tmdb:92".into()],
+            ..movie()
+        },
+        Title {
+            id: "tmdb:91".into(),
+            ..movie()
+        },
+    ];
+    let before = p.clone();
+    assert!(
+        related_read(&p, &movie())
+            .unwrap()
+            .apply(&mut p)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(p == before);
+    assert_eq!(s.finish(), 1);
+}
+
 #[test]
 fn private_related_ids_malformed_canceled_and_stale_results_fail_closed() {
     let mut calls = 0;
@@ -1087,6 +1209,7 @@ fn incoming_server() -> Server {
                 "show":{"title":"Series","ids":{"imdb":"tt2222222","tmdb":47,"trakt":900}},
                 "episode":{"season":1,"number":4,"title":"Fourth","runtime":45}
             }])),
+            "/sync/last_activities" => err(404),
             "/sync/history/movies" | "/sync/playback/movies" | "/sync/playback/episodes" => {
                 ok(json!([]))
             }
@@ -1142,7 +1265,7 @@ fn incoming_trakt_completion_extends_stale_numbered_series_on_disk() {
         0
     );
     assert_eq!(reopened.data().active().titles[0].episodes.len(), 3);
-    assert_eq!(s.finish(), 10);
+    assert_eq!(s.finish(), 12);
 }
 
 #[test]
@@ -1192,7 +1315,7 @@ fn incoming_trakt_completion_reaches_explicitly_linked_series() {
     p.titles[0].external_ids.push("tmdb:999".into());
     assert!(incoming_refresh(&mut p).is_err());
     assert!(p.progress.is_empty());
-    assert_eq!(s.finish(), 35);
+    assert_eq!(s.finish(), 42);
 }
 
 #[test]
@@ -1250,7 +1373,7 @@ fn incoming_trakt_completion_preserves_nonstandard_video_ids() {
     p.titles.push(t.clone());
     assert_eq!(incoming_refresh(&mut p).unwrap(), 0);
     assert!(p.progress.is_empty() && p.titles == [t]);
-    assert_eq!(s.finish(), 5);
+    assert_eq!(s.finish(), 6);
 }
 
 #[test]

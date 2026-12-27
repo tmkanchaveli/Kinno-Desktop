@@ -93,7 +93,7 @@ impl Setup{
         if self.value.trim().is_empty(){return Err("Enter a value before saving.".into())}
         if poster{
             store.edit(|d|posters::set_pattern(d.active_mut(),&self.value))?;
-            *art=Art::new(ui.ctx());
+            *art=Art::new(ui.ctx(),store);
             *self=Self::default();
             focus::request("service-settings");
         }else{
@@ -143,7 +143,7 @@ impl Setup{
                     if self.discard{*self=Self::default();if !ready{act=Act::Back}else{focus::request("service-change")}}
                     else{
                         match store.edit(|d|if poster{posters::set_pattern(d.active_mut(),"")}else{ratings::set_key(d.active_mut(),"")}){
-                            Ok(())=>{if poster{*art=Art::new(ui.ctx())}*self=Self::default();focus::request("service-value")}
+                            Ok(())=>{if poster{*art=Art::new(ui.ctx(),store)}*self=Self::default();focus::request("service-value")}
                             Err(e)=>self.error=e
                         }
                     }

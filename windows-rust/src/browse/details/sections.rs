@@ -82,6 +82,9 @@ pub(super) fn backdrop(ui: &Ui, art: &mut Art, b: Bounds, t: &Title, mode: Backg
             let tint = |c:u8| (c as f32 * 16. / peak).round() as u8;
             let base = Color32::from_rgb(BG.r()+tint(color.r()), BG.g()+tint(color.g()), BG.b()+tint(color.b()));
             p.rect_filled(body, 0, base);
+            if let Some(key)=kinno_windows::home_preferences::hero_images(t).into_iter().find(|key|!art.failed(key)){
+                art.ambient(p,body,key);
+            }
             base
         }
     }
@@ -89,86 +92,67 @@ pub(super) fn backdrop(ui: &Ui, art: &mut Art, b: Bounds, t: &Title, mode: Backg
 
 pub(super) fn header(p: &Painter, art: &mut Art, r: Rect, t: &Title, base: Color32) {
     if base!=CLEAR { art.hero(p,r,t) }
-    let shadow=if base==CLEAR {BG}else{base};
     let end=if base==CLEAR{Color32::from_black_alpha(208)}else{base};
-    // Keep the high-contrast text column dark without dimming the image subject.
-    self::shade(p,r,shadow);
-    fade(p,rect(r.left(),r.top(),r.width(),124.),Color32::from_black_alpha(143),CLEAR,true);
-    fade(p,rect(r.left(),r.top()+r.height()*0.57,r.width(),r.height()*0.43),CLEAR,end,true);
-}
-pub(super) fn shade(p:&Painter,r:Rect,shadow:Color32){
-    let wide=r.width()>=790.;
-    let knee=if wide{0.29}else{0.58};
-    let shade=shadow.gamma_multiply(0.87);
-    fade(p,rect(r.left(),r.top(),r.width()*knee,r.height()),shadow,shade,false);
-    fade(p,rect(r.left()+r.width()*knee,r.top(),r.width()*(1.-knee),r.height()),shade,Color32::from_black_alpha(if wide{4}else{93}),false);
+    fade(p,rect(r.left(),r.top(),r.width(),135.),Color32::from_black_alpha(184),CLEAR,true);
+    let split=(r.height()*0.47).min((r.height()-345.).max(40.));
+    let start=r.top()+split;
+    let middle=(r.bottom()-230.).max(start+1.);
+    let dark=Color32::from_black_alpha(165);
+    fade(p,rect(r.left(),start,r.width(),middle-start),CLEAR,dark,true);
+    fade(p,rect(r.left(),middle,r.width(),r.bottom()-middle),dark,end,true);
 }
 
 fn heading(ui: &mut Ui, text: &str) {
     let text=tr(text);
-    let r = slot(ui, 54.);
+    let r = slot(ui, 46.);
     describe(ui, r, text, true);
-    line(ui.painter(), r, text, bold(if r.width() > 430. { 23. } else { 21. }), FG);
+    line(ui.painter(), r, text, bold(if r.width() > 430. { 18. } else { 17. }), FG);
 }
-fn fact(ui: &mut Ui, name: &str, value: &str) {
-    if value.is_empty() { return; }
-    let name=tr(name);
-    let r = slot(ui, 26.);
-    line(ui.painter(), r, name, medium(14.), DIM);
-    let text = ui.painter().layout(value.into(), body(15.5), FG, (r.width()-4.).max(1.));
-    let v = slot(ui, text.size().y+14.);
-    describe(ui, r.union(v), &format!("{name}, {value}"), false);
-    ui.painter().galley(v.min, text, FG);
+fn fact(ui:&mut Ui,name:&str,value:&str,inset:f32) {
+    if value.is_empty(){return}
+    let label=tr(name);
+    let available=(ui.available_width()-8.-inset).max(1.);
+    let label_width=(available*0.4).min(205.);
+    let value_width=(available-label_width-16.).max(1.);
+    let l=text_size(ui.painter(),label,medium(13.5),label_width,usize::MAX);
+    let v=text_size(ui.painter(),value,body(14.),value_width,usize::MAX);
+    let mut r=slot(ui,43f32.max(l.y.max(v.y)+17.));
+    r.min.x+=inset;
+    let p=ui.painter();
+    p.hline(r.x_range(),r.bottom()-1.,Stroke::new(1.,Color32::from_white_alpha(29)));
+    paragraph(p,rect(r.left(),r.center().y-l.y/2.,label_width,l.y+2.),label,medium(13.5),DIM,usize::MAX);
+    let width=(v.x+2.).min(value_width);
+    paragraph(p,rect(r.right()-width,r.center().y-v.y/2.,width,v.y+2.),value,body(14.),FG,usize::MAX);
+    describe(ui,r,&format!("{label}  {value}"),false);
 }
 
-pub(super) fn production(ui: &mut Ui, t: &Title, tab: bool) {
-    if !tab && !t.director.is_empty() && t.networks.is_empty() && t.studios.is_empty() {
-        let r=slot(ui,45.);
-        let prefix=tr("Directed by");
-        let name=t.director.join(", ");
-        let len=text_width(ui.painter(),prefix,body(15.))+11.;
-        let room=(r.width()-len).max(32.);
-        let h=text_size(ui.painter(),&name,medium(15.),room,usize::MAX).y;
-        line(ui.painter(),rect(r.left(),r.top()+5.,len,24.),prefix,body(15.),DIM);
-        paragraph(ui.painter(),rect(r.left()+len,r.top()+8.,room,h+2.),&name,medium(15.),FG,usize::MAX);
-        describe(ui,r,&format!("{prefix} {name}"),false);
-        ui.add_space((h-27.).max(0.));
-        return;
-    }
-    if !tab { heading(ui, "Production") }
-    let facts = [("Directed by", &t.director), ("Network", &t.networks), ("Studios", &t.studios)];
-    let count = facts.iter().filter(|(_, v)| !v.is_empty()).count();
-    if count > 1 && ui.available_width() >= 310. * count as f32 {
-        ui.columns(count, |cols| {
-            for (col, (name, values)) in cols.iter_mut().zip(facts.into_iter().filter(|(_, v)| !v.is_empty())) {
-                fact(col, name, &values.join(", "));
-            }
-        });
-    } else {
-        for (name, values) in facts { fact(ui, name, &values.join(", ")); }
+pub(super) fn production(ui:&mut Ui,t:&Title,tab:bool){
+    if !tab{heading(ui,"Production")}
+    for (label,values) in [("Directed by",&t.director),("Written by",&t.writer),("Created by",&t.creator),("Network",&t.networks),("Studios",&t.studios)]{
+        fact(ui,label,&values.join(", "),0.);
     }
 }
+
 pub(super) fn cast(ui:&mut Ui,t:&Title,depth:Depth,tab:bool,art:&mut Art){
     if !tab {heading(ui,"Cast")}
-    let cols=((ui.available_width()/135.).floor() as usize).clamp(2,14);
+    let cols=((ui.available_width()/118.).floor() as usize).clamp(2,20);
     let scope=ui.make_persistent_id((token(t),"all-cast"));
     let all=ui.data(|data|data.get_temp(scope).unwrap_or(false));
     let shown=if all{t.cast.len()}else{t.cast.len().min(cols)};
-    let portraits=!t.cast_photos.is_empty();
-    let size=if portraits{92.}else{64.};
+    let size=if ui.available_width()>580.{80.}else{72.};
     let roles=!t.cast_roles.is_empty();
     ui.add_space(10.);
     for group in t.cast[..shown].chunks(cols){
-        let row=slot(ui,size+if roles{91.}else{61.});
+        let row=slot(ui,size+if roles{79.}else{57.});
         if !ui.is_rect_visible(row){continue}
-        let pitch=(row.width()/cols as f32).min(174.);
+        let pitch=(row.width()/cols as f32).min(144.);
         for (i,name) in group.iter().enumerate(){
             let x=row.left()+pitch*i as f32;
-            let image=rect(x,row.top()+3.,size,size);
+            let image=rect(x+(pitch-size)*0.5,row.top()+3.,size,size);
             let ink=[0x283d4c,0x443339,0x3c384e,0x243f40,0x493a2e];
             let p=ui.painter();
             let radius=(size*0.5) as u8;
-            if let Some(tex)=t.cast_photos.get(name).and_then(|url|art.load(url)){
+            if let Some(tex)=t.cast_photos.get(name).and_then(|url|art.frame(p.ctx(),url,false)){
                 cover(p,&tex,image,radius);
             }else{
                 p.circle_filled(image.center(),size*0.5,rgb(ink[name.bytes().map(usize::from).sum::<usize>()%ink.len()]));
@@ -176,12 +160,12 @@ pub(super) fn cast(ui:&mut Ui,t:&Title,depth:Depth,tab:bool,art:&mut Art){
                 p.text(image.center(),Align2::CENTER_CENTER,initials,medium(20.),FG);
             }
             card_style::depth(p,image,radius,depth,Surface::Cast);
-            let text=rect(x,image.bottom()+10.,pitch-9.,40.);
-            paragraph(p,text,name,medium(15.5),FG,2);
+            let text=rect(x+3.,image.bottom()+9.,pitch-6.,35.);
+            centered(p,text,name,medium(14.),FG,2);
             let mut label=name.clone();
             if let Some(role)=t.cast_roles.get(name){
-                let y=text.top()+text_size(p,name,medium(15.5),text.width(),2).y+3.;
-                paragraph(p,rect(x,y,text.width(),35.),role,body(14.),DIM,2);
+                let y=text.top()+text_size(p,name,medium(14.),text.width(),2).y+2.;
+                centered(p,rect(text.left(),y,text.width(),31.),role,body(12.5),DIM,2);
                 label.push_str(&format!(", {role}"));
             }
             describe(ui,rect(x,row.top(),pitch,row.height()),&label,false);
@@ -195,46 +179,21 @@ pub(super) fn cast(ui:&mut Ui,t:&Title,depth:Depth,tab:bool,art:&mut Art){
         }
     }
 }
-pub(super) fn feature(ui:&mut Ui,t:&Title,depth:Depth,art:&mut Art)->bool{
-    let left=ui.max_rect().left();
-    let top=ui.cursor().top();
-    let w=(ui.available_width()*0.25).clamp(242.,323.);
-    let mut people=ui.new_child(UiBuilder::new().id_salt("people").max_rect(rect(left,top,ui.available_width()-w-40.,0.)));
-    cast(&mut people,t,depth,false,art);
-    let x=ui.max_rect().right()-w-4.;
-    let title=rect(x,top,w,54.);
-    line(ui.painter(),title,tr("Trailer"),bold(23.),FG);
-    describe(ui,title,tr("Trailer"),true);
-    let image=rect(x,top+59.,w,w*0.52);
-    let response=hit(ui,"trailer-watch",image,&format!("Watch trailer, {}",t.name),None);
+pub(super) fn trailer(ui: &mut Ui, art: &mut Art, t: &Title, depth: Depth, tab:bool) -> bool {
+    if !tab { heading(ui, "Trailers") }
+    let w=ui.available_width().min(274.);
+    let row=slot(ui,w*0.5625+40.);
+    let thumb=rect(row.left(),row.top()+3.,w,w*0.5625);
+    let area=rect(row.left(),row.top(),w,row.height());
+    let resp=hit(ui,"trailer-watch",area,&format!("Watch trailer, {}",t.name),None);
     let p=ui.painter();
-    art.paint(p,image,if t.art.is_empty(){&t.poster}else{&t.art},"",12);
-    card_style::depth(p,image,12,depth,Surface::Trailers);
-    let hot=response.hovered()||response.has_focus();
-    p.circle_filled(image.center(),23.,if hot{ACCENT}else{EDGE});
-    p.circle_stroke(image.center(),23.,Stroke::new(1.,Color32::from_white_alpha(145)));
-    icon(p,image.center(),20.,if hot{INK}else{FG},Icon::Play);
-    if response.has_focus(){outline(p,image,12)}
-    ui.add_space((image.bottom()+8.).max(people.min_rect().bottom())-top);
-    response.clicked()
-}
-
-pub(super) fn trailer(ui: &mut Ui, art: &mut Art, t: &Title, depth: Depth) -> bool {
-    let row = slot(ui, 136.);
-    let area = rect(row.left(), row.top()+3., row.width().min(580.), 122.);
-    let resp = hit(ui, "trailer-watch", area, &format!("Watch trailer, {}", t.name), None);
-    let p = ui.painter();
-    let hot = resp.hovered() || resp.has_focus();
-    if hot { p.rect_filled(area, 12, HOVER); }
-    let thumb = rect(area.left()+6., area.center().y-if area.width()>409.{54.}else{36.}, if area.width()>409.{192.}else{128.}, if area.width()>409.{108.}else{72.});
-    art.paint(p, thumb, if t.art.is_empty() { &t.poster } else { &t.art }, "", 9);
-    card_style::depth(p, thumb, 9, depth, Surface::Trailers);
-    p.circle_filled(thumb.center(), 18., if hot { ACCENT } else { EDGE });
-    icon(p, thumb.center(), 16., if hot { INK } else { FG }, Icon::Play);
-    let text = rect(thumb.right()+14., area.top()+31., area.right()-thumb.right()-22., 28.);
-    line(p, text, "Watch trailer", medium(17.), FG);
-    line(p, text.translate(vec2(0., 29.)), &t.name, body(15.), DIM);
-    if resp.has_focus() { outline(p, area, 12); }
+    art.paint(p,thumb,if t.art.is_empty(){&t.poster}else{&t.art},"",8);
+    card_style::depth(p,thumb,8,depth,Surface::Trailers);
+    let hot=resp.hovered()||resp.has_focus();
+    p.circle_filled(thumb.center(),21.,if hot{FG}else{EDGE});
+    icon(p,thumb.center(),17.,if hot{INK}else{FG},Icon::Play);
+    line(p,rect(thumb.left(),thumb.bottom()+5.,w,23.),tr("Watch trailer"),medium(14.),FG);
+    if resp.has_focus(){outline(p,thumb,9)}
     resp.clicked()
 }
 #[derive(Default)]
@@ -302,21 +261,8 @@ pub(super) fn about(ui: &mut Ui, t: &Title, tab: bool, d: &Data, pool: &Pool, st
     if fields.is_empty(){return}
     let cover=poster.filter(|_|ui.available_width()>610.).and_then(|key|art.load(key));
     let inset=if cover.is_some(){122.}else{0.};
-    let cols=(((ui.available_width()-inset)/227.).floor() as usize).clamp(1,if cover.is_some(){3}else{4});
     let y=ui.cursor().top();
-    for group in fields.chunks(cols){
-        let w=((ui.available_width()-8.-inset)/cols as f32).min(378.);
-        let h=group.iter().map(|(_,v)|text_size(ui.painter(),v,medium(16.),w-20.,usize::MAX).y).fold(22.,f32::max);
-        let row=slot(ui,h+55.);
-        for (i,(k,v)) in group.iter().enumerate(){
-            let x=row.left()+inset+w*i as f32;
-            let label=rect(x,row.top()+9.,w-20.,23.);
-            ui.painter().hline(x..=x+w-20.,row.top(),Stroke::new(1.,HAIRLINE));
-            line(ui.painter(),label,tr(k),body(14.),DIM);
-            paragraph(ui.painter(),rect(x,row.top()+35.,w-20.,h+2.),v,medium(16.),FG,usize::MAX);
-            describe(ui,rect(x,row.top(),w,h+53.),&format!("{}  {v}",tr(k)),false);
-        }
-    }
+    for (label,value) in fields{fact(ui,label,value,inset)}
     if let Some(tex)=cover{
         let frame=rect(ui.max_rect().left()+4.,y,99.,148.);
         kinno_windows::theme::cover(ui.painter(),&tex,frame,9);
@@ -330,21 +276,21 @@ mod tests {
     use super::*;
     #[test]
     fn grouping_follows_saved_order_and_only_offers_available_sections() {
-        let mut layout = Details::default();
+        let mut layout = Details { tabs:true, ..Default::default() };
         let visible = |s| matches!(s, Part::Production|Part::Cast|Part::Episodes|Part::Trailers);
         let groups = blocks(&layout, visible);
         assert_eq!(groups[0].members, [Part::Episodes, Part::Cast, Part::Trailers]);
         assert_eq!(groups[1].members, [Part::Production]);
         layout.rows.iter_mut().find(|r| r.section == Part::Episodes).unwrap().enabled=false;
         let groups = blocks(&layout, |s| visible(s) && s != Part::Cast);
-        assert_eq!(groups[0].members, [Part::Production]);
-        assert_eq!(groups[1].members, [Part::Trailers]);
+        assert_eq!(groups[0].members, [Part::Trailers]);
+        assert_eq!(groups[1].members, [Part::Production]);
         layout.rows.reverse();
-        assert_eq!(blocks(&layout, visible)[0].members, [Part::Trailers, Part::Cast]);
+        assert_eq!(blocks(&layout, visible)[1].members, [Part::Trailers, Part::Cast]);
     }
     #[test]
     fn list_ungroups_only_episodes_and_restores_its_slot() {
-        let mut layout = Details { episodes: EpisodeStyle::List, ..Default::default() };
+        let mut layout = Details { tabs:true, episodes: EpisodeStyle::List, ..Default::default() };
         let visible=|s|matches!(s,Part::Episodes|Part::Cast|Part::Trailers);
         assert_eq!(blocks(&layout,visible)[0].members,[Part::Episodes]);
         assert_eq!(blocks(&layout,visible)[1].members,[Part::Cast,Part::Trailers]);

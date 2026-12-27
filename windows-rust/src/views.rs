@@ -4,11 +4,10 @@ use crate::{widgets::*,nav::{Act,Page}};
 
 mod about;
 #[derive(Default)]
-pub struct Forms{about:about::About,pub copying:Option<crate::import_copy::CopyJob>,pub copy:String}
+pub struct Forms{pub(crate) about:about::About,pub copying:Option<crate::import_copy::CopyJob>,pub copy:String}
 impl Forms{
     pub fn back_about(&mut self)->bool{self.about.back()}
-    pub fn show(&mut self,ui:&mut Ui,d:&Data,page:&Page,engine:Option<&str>,brand:&Brand,pool:&kinno_windows::tasks::Pool)->Act{
-        if page==&Page::About{return self.about.show(ui,engine,brand,pool)}
+    pub fn show(&mut self,ui:&mut Ui,d:&Data,page:&Page)->Act{
         let b=Bounds::get(ui);
         let title=match page{
             Page::Import=>"Import settings",Page::ClearHistory=>"Clear search history",

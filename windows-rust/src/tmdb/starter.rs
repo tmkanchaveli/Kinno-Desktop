@@ -26,11 +26,15 @@ fn origin() -> Result<String> {
     Ok(local_origin()?.unwrap_or_else(|| "https://v3-cinemeta.strem.io".into()))
 }
 
-fn artwork(t: &mut Title) -> Result<()> {
+pub(crate) fn artwork(id: &str) -> Result<(String, String)> {
+    if !imdb(id) {
+        return Err(INVALID.into());
+    }
     let root = local_origin()?.unwrap_or_else(|| "https://images.metahub.space".into());
-    t.poster = format!("{root}/poster/small/{}/img", t.id);
-    t.art = format!("{root}/background/medium/{}/img", t.id);
-    Ok(())
+    Ok((
+        format!("{root}/poster/small/{id}/img"),
+        format!("{root}/background/medium/{id}/img"),
+    ))
 }
 
 // Only accept metadata. Never pass public streams, playback hints or
@@ -79,6 +83,7 @@ fn card(item: &V, kind: &str, full: bool) -> Option<Title> {
             videos.push(
                 json!({"id":e["id"],"season":season,"number":n,"title":e["title"],
                 "name":e["name"],"overview":e["overview"],"released":e["released"],
+                "imdbRating":e["imdbRating"],"rating":e["rating"],"vote_average":e["vote_average"],
                 "thumbnail":format!("{root}/{id}/{season}/{n}/w780.jpg")}),
             );
         }
@@ -93,7 +98,7 @@ fn card(item: &V, kind: &str, full: bool) -> Option<Title> {
         crate::providers::detail_fields(&mut title, item, None);
     }
     title.provider = "starter".into();
-    artwork(&mut title).ok()?;
+    (title.poster, title.art) = artwork(&title.id).ok()?;
     Some(title)
 }
 

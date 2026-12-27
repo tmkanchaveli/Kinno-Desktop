@@ -135,9 +135,12 @@ fn parse_manifest(root:&V,manifest:String)->Result<Addon>{
     Ok(addon)
 }
 pub fn future(s:&str)->bool{
+    release_time(s).is_some_and(|ts|ts>now())
+}
+pub fn release_time(s:&str)->Option<u64>{
     let day;
     let s=if s.len()==10{day=format!("{s}T00:00:00Z");day.as_str()}else{s};
-    OffsetDateTime::parse(s,&Rfc3339).is_ok_and(|t|t.unix_timestamp()>now() as i64/1000)
+    u64::try_from(OffsetDateTime::parse(s,&Rfc3339).ok()?.unix_timestamp_nanos()/1_000_000).ok()
 }
 pub fn clipped_summary(text:&str)->bool{
     let text=text.trim_end();
@@ -169,7 +172,7 @@ pub(crate) fn parse_title(a:&Addon,m:&V,kind:&str,full:bool)->Option<Title>{
         home_art:crate::home_preferences::Artwork::from_json(m,|s|asset(a,s)),
         art:["banner","background","landscapePoster"].iter().filter_map(|k|m[*k].as_str()).map(|s|asset(a,s)).find(|s|!s.is_empty()).unwrap_or_default(),
         genres:names(&m["genres"]),networks:names(&m["networks"]),released:visible(&m["released"],60),
-        rating:visible(&m["imdbRating"],10),runtime:visible(&m["runtime"],24),cast:names(&m["cast"]),director:names(&m["director"]),
+        rating:visible(&m["imdbRating"],10),runtime:visible(&m["runtime"],24),
         provider:a.identity(),original_language:visible(&m["originalLanguage"],50),metadata:full,..Default::default()
     };
     for (k,prefix) in [("imdb_id",""),("imdbId",""),("tmdb_id","tmdb:"),("tvdb_id","tvdb:")]{
@@ -182,7 +185,10 @@ pub(crate) fn parse_title(a:&Addon,m:&V,kind:&str,full:bool)->Option<Title>{
     if t.genres.is_empty(){t.genres=names(&m["genre"])}
     if t.year.is_empty(){t.year=t.released.chars().take(4).collect()}
     if full{detail_fields(&mut t,m,Some(a))}
-    else{t.trailer=facts::trailer(m,Some(a)).unwrap_or_default()}
+    else{
+        t.cast=names(&m["cast"]);t.director=names(&m["director"]);
+        t.trailer=facts::trailer(m,Some(a)).unwrap_or_default()
+    }
     let mut seen=BTreeSet::new();
     for e in array(&m["videos"]).iter().take(10000){
         let id=text(&e["id"]);if !valid(id)||id.starts_with("srv1:")||id.contains('|')||!seen.insert(id){continue}
@@ -354,6 +360,7 @@ pub(crate) fn project_rows(data:&mut Data){
     let p=data.active_mut();
     let mut pinned=BTreeSet::new();
     for set in &p.replica.collections{
+        if !crate::sets::on_home(crate::sets::id(set)){continue}
         let id=crate::sets::key(set);
         if crate::sets::folders(set).is_empty()||!seen.insert(id.clone()){continue}
         if set["pinToTop"]==true{pinned.insert(id.clone());}
@@ -420,7 +427,15 @@ pub fn update_title(p:&mut Profile,mut new:Title){
             }
             return
         }
-        if old.metadata&&!new.metadata||old.provider=="local"{return}
+        if old.provider=="local"{return}
+        if old.metadata&&!new.metadata{
+            // A catalogue may have art that was missing when Details was
+            // opened. Keep the resolved episodes, credits and source IDs.
+            if old.poster.is_empty(){old.poster.clone_from(&new.poster)}
+            if old.art.is_empty(){old.art.clone_from(&new.art)}
+            old.home_art.fill_missing(&new.home_art);
+            return
+        }
         new.home_art.fill_missing(&old.home_art);
         if new.art.is_empty(){new.art.clone_from(&old.art)}
         if new.poster.is_empty(){new.poster.clone_from(&old.poster)}
@@ -439,12 +454,7 @@ pub fn update_title(p:&mut Profile,mut new:Title){
             new.external_ids=ids;
         }else if new.external_ids.is_empty(){new.external_ids.clone_from(&old.external_ids)}
         if new.genres.is_empty(){new.genres.clone_from(&old.genres)}
-        if new.cast.is_empty(){
-            new.cast.clone_from(&old.cast);
-            new.cast_roles.clone_from(&old.cast_roles);
-            new.cast_photos.clone_from(&old.cast_photos);
-        }
-        if new.director.is_empty(){new.director.clone_from(&old.director)}
+        facts::preserve_credits(&mut new,old);
         if new.trailer.is_empty(){new.trailer.clone_from(&old.trailer)}
         if new.networks.is_empty(){new.networks.clone_from(&old.networks)}
         if new.episodes.is_empty(){new.episodes.clone_from(&old.episodes)}
@@ -514,6 +524,18 @@ mod tests{
         p.open_titles.clear();
         prune(&mut p);
         assert!(p.titles.is_empty()&&p.discovery.extras.is_empty())
+    }
+    #[test]fn a_shelf_may_supply_missing_art_without_replacing_details(){
+        let mut p=Profile::new(1,"Fixture");
+        let mut old=Title{kind:"series".into(),id:"tt12345".into(),metadata:true,provider:"addon-fixture".into(),
+            name:"Resolved".into(),art:"kept".into(),writer:vec!["Pat".into()],
+            episodes:vec![Episode{id:"episode".into(),..Default::default()}],..Default::default()};
+        p.titles.push(old.clone());
+        let new=Title{kind:"series".into(),id:"tt12345".into(),name:"Short".into(),
+            poster:"poster".into(),art:"other".into(),..Default::default()};
+        update_title(&mut p,new);
+        old.poster="poster".into();
+        assert!(p.titles==[old]);
     }
     #[test]fn duplicate_home_keys_and_hero_limit(){
         let mut d=Data::default();let a=addon();

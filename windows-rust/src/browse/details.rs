@@ -25,7 +25,7 @@ impl Browse{
         if self.tracker.active(){return self.tracker.show(ui,store,pool)}
         self.related.tick(ui.ctx(),store,key,pool);
         let d=store.data();
-        let b=Bounds::get(ui);
+        let b=Bounds::media(ui);
         let Some(t)=find(d,key)else{return missing(ui)};
         let mut result=Act::Idle;
         let profile=d.active();
@@ -44,35 +44,22 @@ impl Browse{
         let about=kinno_windows::integrations::personal::writable(profile,t)||tracking::available(profile,t)
             ||!ratings.is_empty()||self.scores.failed();
         let base=sections::backdrop(ui,art,b,t,layout.background);
-        let scroll=vertical_offset(ui,&body_id);
-        let top=rect(0.,0.,b.w,74.);
-        if scroll<154.{
-            let p=ui.painter().with_clip_rect(top);
-            sections::header(&p,art,rect(0.,-scroll,b.w,height),t,base);
-            if scroll>0.{p.rect_filled(top,0,BG.gamma_multiply(scroll/154.));}
-        }else{ui.painter().rect_filled(top,0,BG);}
-        if click(ui,"back",rect(b.side,16.,96.,44.),"Back",Icon::Back,true,Tone::Glass){return Act::Back}
-        let labelled=b.w>=600.;
-        let folder_width=if labelled{190.}else{48.};
-        if click(ui,"add-to",rect(b.end-folder_width,16.,folder_width,44.),"Add to collection",Icon::Folder,labelled,Tone::Glass){return Act::AddTo(t.key())}
-        if layout.enabled(Part::Trailers)&&!t.trailer.is_empty(){
-            let text=b.w>=735.;
-            let width=if text{128.}else{46.};
-            if click(ui,"trailer",rect(b.end-folder_width-width-10.,16.,width,44.),"Trailer",Icon::Play,text,Tone::Glass){return Act::Trailer(t.key())}
-        }
+        let top=rect(0.,0.,b.w,navigation::HEIGHT);
+        let nav=navigation::overlay(ui,brand,art,d,Page::Detail(key.to_owned()),&body_id);
+        if !matches!(nav,Act::Idle){return nav}
         let jump=episodes&&t.episodes.len()>1&&ui.input_mut(|i|i.consume_key(Modifiers::CTRL,egui::Key::F));
         if jump{
             self.finding_episode=true;focus::request("episode-search");
         }
-        vertical(ui,&body_id,rect(0.,74.,b.w,b.h-74.),|ui|{
-            let part=slot(ui,height-74.);
-            let r=rect(0.,part.top()-74.,b.w,height);
+        navigation::feed(ui,&body_id,b,|ui|{
+            let part=slot(ui,height-top.height());
+            let r=rect(0.,part.top()-top.height(),b.w,height);
             sections::header(ui.painter(),art,r,t,base);
             if base==CLEAR {
                 let body=rect(0.,r.bottom(),b.w,b.h-r.bottom());
-                // Continue both header layers in the same order below the hero.
-                sections::shade(ui.painter(),body,BG);
                 ui.painter().rect_filled(body,0,Color32::from_black_alpha(208));
+            }else if layout.background==Background::DominantColor{
+                fade(ui.painter(),rect(0.,r.bottom(),b.w,190.),base,CLEAR,true);
             }
             lead.draw(ui,b,r,t,d,&layout,&mut result);
             let left=b.inner();
@@ -94,15 +81,12 @@ impl Browse{
             }
             let reviews=profile.discovery.extras.get(key).filter(|_|tmdb::reviews_enabled(profile))
                 .map_or(&[][..],|extra|extra.reviews.as_slice());
-            let feature=!series && b.w>=1040. && !t.cast.is_empty() && !t.trailer.is_empty()
-                && layout.enabled(Part::Cast) && layout.enabled(Part::Trailers)
-                && profile.settings.get("meta_screen_settings").is_none_or(|s|s.trim().is_empty());
             let blocks=sections::blocks(&layout,|part|match part{
                 Part::Actions|Part::Overview=>false,
                 Part::Episodes=>series&&!t.episodes.is_empty(),
-                Part::Production=>!t.studios.is_empty()||!t.networks.is_empty()||!t.director.is_empty(),
+                Part::Production=>!t.studios.is_empty()||!t.networks.is_empty()||!t.director.is_empty()||!t.writer.is_empty()||!t.creator.is_empty(),
                 Part::Cast=>!t.cast.is_empty(),
-                Part::Trailers=>!feature&&!t.trailer.is_empty(),
+                Part::Trailers=>!t.trailer.is_empty(),
                 Part::Comments=>!reviews.is_empty()||kinno_windows::integrations::comments::eligible(profile,t),
                 Part::Details=>!t.description.is_empty()||!t.genres.is_empty()||!t.original_language.is_empty()||!t.runtime.is_empty()||!t.year.is_empty()||!t.country.is_empty()||!t.certification.is_empty()||!t.released.is_empty(),
                 Part::Collection|Part::MoreLikeThis=>self.related.available(d,key,part)
@@ -121,14 +105,11 @@ impl Browse{
                         if !matches!(action,Act::Idle){result=action}
                     }
                     Part::Production=>sections::production(&mut main,t,tab),
-                    Part::Cast if feature=>{
-                        if sections::feature(&mut main,t,depth,art){result=Act::Trailer(t.key())}
-                    }
                     Part::Cast=>sections::cast(&mut main,t,depth,tab,art),
                     Part::Comments if !reviews.is_empty()=>sections::reviews(&mut main,reviews,tab,viewer,t),
                     Part::Comments=>self.reader.link(&mut main,profile,t,pool),
                     Part::Trailers=>{
-                        if sections::trailer(&mut main,art,t,depth){result=Act::Trailer(t.key())}
+                        if sections::trailer(&mut main,art,t,depth,tab){result=Act::Trailer(t.key())}
                     }
                     Part::Details=>sections::about(&mut main,t,tab,d,pool,&mut self.synopsis,art,poster.as_deref()),
                     Part::Collection|Part::MoreLikeThis=>self.related.show(&mut main,art,bounds,d,key,part,&mut result),
@@ -176,7 +157,7 @@ impl Browse{
             art.paint(p,rect(label.left(),r.center().y-26.,36.,52.),url,&season_name,6);
             label.min.x+=48.;
         }
-        let font=bold(if r.width()>=430.{23.}else{21.});
+        let font=bold(if r.width()>=430.{19.}else{17.});
         if close{
             describe(ui,label,&title,true);
             line(p,label,&title,font,FG);
@@ -225,7 +206,7 @@ impl Browse{
         }
         let cards=episodes::Cards::new(t,d.active(),layout);
         if layout.episodes==EpisodeStyle::Horizontal&&!matches.is_empty(){
-            let height=width*0.5625+105.;
+            let height=width*0.5625+if matches.iter().any(|(_,e)|!e.overview.is_empty()){138.}else{98.};
             let rail=slot(ui,height+19.);
             let id=format!("episode-strip-{:?}-{}",self.season,self.finding_episode);
             if pages&&matches.len()>cols{
@@ -269,7 +250,7 @@ fn find_ignores_the_active_season(){
 }
 
 
-pub fn handoff(ui:&mut Ui,art:&mut Art,d:&Data,key:&str)->Act{
+pub fn handoff(ui:&mut Ui,art:&mut Art,d:&Data,key:&str,stage:&crate::trailer::Trailer)->Act{
     let Some(t)=find(d,key)else{return missing(ui)};
     let Ok(url)=crate::platform::external(&t.trailer)else{return missing(ui)};
     let b=Bounds::get(ui);
@@ -281,7 +262,7 @@ pub fn handoff(ui:&mut Ui,art:&mut Art,d:&Data,key:&str)->Act{
     fade(p,r,Color32::from_black_alpha(35),BG,true);
     let width=b.inner().min(545.);
     let x=if b.w>880.{b.side+23.}else{b.side+5.};
-    let top=(b.h*0.57-137.).clamp(17.,(b.h-247.).max(20.));
+    let top=(b.h*0.57-137.).clamp(17.,(b.h-if stage.enable{320.}else{266.}).max(20.));
     let kicker=rect(x,top,width,23.);
     describe(ui,kicker,"Trailer",false);
     line(p,kicker,"TRAILER",medium(14.),ACCENT);
@@ -291,20 +272,26 @@ pub fn handoff(ui:&mut Ui,art:&mut Art,d:&Data,key:&str)->Act{
     let target=Rect::from_min_size(pos2(x,top+32.),title.size());
     describe(ui,target,&t.name,true);p.galley(target.min,title,FG);
     let host=url.host_str().unwrap_or_default();
-    let hint="Open this trailer in your default browser?";
+    let hint=stage.error.as_deref().unwrap_or(if stage.busy(){"Preparing your trailer…"}
+        else if stage.enable{"Play YouTube trailers inside Kinno"}else{"Open this trailer in your default browser?"});
+    let host=if stage.enable{"One-time download  ·  yt-dlp  ·  24 MB"}else{host};
     let r=rect(x,target.bottom()+19.,width,27.);
     line(p,r,hint,body(if b.w<410.{15.}else{17.}),FG);
     let address=r.translate(vec2(0.,28.));
     line(p,address,host,medium(16.),DIM);
     describe(ui,r.union(address),&format!("{hint} {host}"),false);
-    let y=address.bottom()+22.;
+    let mut y=address.bottom()+if b.h<390.{8.}else{22.};
+    if stage.enable {
+        if click(ui,"play-trailer",rect(x,y,306.,46.),"Download and play",Icon::Download,true,Tone::Primary){return Act::Trailer(key.to_owned())}
+        y+=54.;
+    }
     if text_button(ui,"cancel-handoff",rect(x,y,111.,51.),"Cancel",Tone::Neutral){return Act::Back}
-    if click(ui,"open-handoff",rect(x+122.,y,184.,51.),"Open browser",Icon::Next,true,Tone::Primary){return Act::Handoff(t.trailer.clone())}
+    if !stage.busy()&&click(ui,"open-handoff",rect(x+122.,y,184.,51.),"Open browser",Icon::Next,true,if stage.enable{Tone::Neutral}else{Tone::Primary}){return Act::Handoff(t.trailer.clone())}
     Act::Idle
 }
 
 
-fn release_date(iso:&str)->String{
+pub(super) fn release_date(iso:&str)->String{
     use ::time::{Date,macros::format_description};
     let Some(iso)=iso.get(..10)else{return String::new()};
     Date::parse(iso,format_description!("[year]-[month]-[day]")).ok()
@@ -314,7 +301,7 @@ fn release_date(iso:&str)->String{
 
 fn watched(ui:&Ui,area:Rect,t:&Title,progress:Option<&Progress>)->Act{
     let seen=progress.is_some_and(|v|v.completed);
-    if click(ui,"watched-0",area,if seen{"Mark unwatched"}else{"Mark watched"},if seen{Icon::Check}else{Icon::Empty},true,if seen{Tone::Selected}else{Tone::Glass}){Act::Watched(t.key(),0)}else{Act::Idle}
+    if click(ui,"watched-0",area,if seen{"Mark unwatched"}else{"Mark watched"},if seen{Icon::Check}else{Icon::Eye},true,if seen{Tone::Selected}else{Tone::Glass}){Act::Watched(t.key(),0)}else{Act::Idle}
 }
 fn movie_state(ui:&mut Ui,t:&Title,e:&Episode,progress:Option<&Progress>)->Act{
     if e.unavailable{return Act::Idle}
@@ -327,7 +314,7 @@ fn movie_state(ui:&mut Ui,t:&Title,e:&Episode,progress:Option<&Progress>)->Act{
     let compact=ui.available_width()<423.&&!label.is_empty();
     let r=slot(ui,if compact{103.}else{74.});
     let area=rect(r.left()-1.,r.top()+9.,if watched{184.}else{167.},47.);
-    let resp=button(ui,"watched-0",area,caption,Some(if watched{Icon::Check}else{Icon::Empty}),true,
+    let resp=button(ui,"watched-0",area,caption,Some(if watched{Icon::Check}else{Icon::Eye}),true,
         if watched{Tone::Selected}else{Tone::Neutral});
     let p=ui.painter();
     if !label.is_empty(){

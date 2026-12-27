@@ -133,6 +133,7 @@ pub fn hide(p: &mut Profile, choice: &str) -> Result<()> {
 
 #[derive(Default)]
 pub(super) struct Plan {
+    pub trakt: Option<trakt::Plan>,
     pub hidden: BTreeSet<String>,
     pub previous: Option<ArcSnapshot>,
     pub reveal: Option<String>,
@@ -144,6 +145,7 @@ impl Plan {
         }
         let owner = owner(&account.login.subject, account.login.fixture.as_deref());
         Self {
+            trakt: None,
             hidden: t.hidden.get(&owner).cloned().unwrap_or_default(),
             previous: account.snapshot.clone(),
             reveal: None,

@@ -38,13 +38,17 @@ impl Pool{
 pub struct Ticket<T>{rx:Receiver<Result<T>>,alive:Arc<AtomicBool>,failed:bool}
 impl<T> Ticket<T>{
     pub fn take(task:&mut Option<Self>)->Option<Result<T>>{
-        let t=task.as_ref()?;
-        let next=match t.rx.try_recv(){
+        let next=task.as_ref()?.poll()?;
+        *task=None;
+        Some(next)
+    }
+    /// Poll a ticket held inside an application state enum.
+    pub fn poll(&self)->Option<Result<T>>{
+        let next=match self.rx.try_recv(){
             Ok(data)=>data,
             Err(TryRecvError::Empty)=>return None,
-            Err(TryRecvError::Disconnected)=>Err(if t.failed{"Several tasks are waiting. Try again shortly."}else{"The task stopped unexpectedly. Try again."}.into())
+            Err(TryRecvError::Disconnected)=>Err(if self.failed{"Several tasks are waiting. Try again shortly."}else{"The task stopped unexpectedly. Try again."}.into())
         };
-        *task=None;
         Some(next)
     }
 }

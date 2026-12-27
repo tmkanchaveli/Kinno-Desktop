@@ -192,7 +192,11 @@ impl Store{
             }
             serde_json::from_slice(&raw).map_err(|_|INVALID)?
         }else{Data::default()};
-        for p in &mut data.profiles{crate::tmdb::project_language(&mut p.settings);crate::appearance::project(&mut p.settings);crate::prefs::project_segments(&mut p.settings)}
+        for p in &mut data.profiles{
+            // A cached Home can open before any provider refresh.
+            p.shelves.retain(|s|s.source!="collection"||crate::sets::on_home(&s.catalog));
+            crate::tmdb::project_language(&mut p.settings);crate::appearance::project(&mut p.settings);crate::prefs::project_segments(&mut p.settings)
+        }
         // Early native previews used one PC override. Lift it once into
         // existing profiles, preserving any explicit imported priority.
         if let Some(v)=data.device.get("windows_decoder")
@@ -204,6 +208,20 @@ impl Store{
         data.validate()?;crate::downloads::restore(&root,&mut data)?; Ok(Self{root,data:Arc::new(data),pending:None})
     }
     pub fn data(&self)->&Data{&self.data}
+    // A future air date can pass while catalog metadata is still cached.
+    // Media servers also use this flag for missing files. Only their own
+    // library refresh can declare those available.
+    pub fn refresh_air_dates(&mut self,at:u64){
+        let aired=|ep:&crate::model::Episode|ep.unavailable&&crate::providers::release_time(&ep.released).is_some_and(|ms|ms<=at);
+        if !self.data.active().titles.iter().any(|t|t.server.is_none()&&t.episodes.iter().any(aired)){return}
+        for title in &mut Arc::make_mut(&mut self.data).active_mut().titles{
+            if title.server.is_none(){
+                for ep in &mut title.episodes{
+                    if aired(ep){ep.unavailable=false}
+                }
+            }
+        }
+    }
     /// A selected Home row is disposable cache. Include it on the next normal
     /// save instead of forcing a synchronous profile write on every tab change.
     pub fn cache_home_row(&mut self,section:crate::tmdb::Section,batch:crate::tmdb::Page){
@@ -436,6 +454,22 @@ pub fn parse_properties(input:&[u8])->Result<Properties>{
 mod tests{
     use super::*;
     use tempfile::tempdir;
+    #[test]fn premiere_becomes_playable_without_rewriting_missing_media(){
+        use crate::model::{Title,Episode};
+        let dir=tempdir().unwrap();
+        let mut store=Store::open(dir.path()).unwrap();
+        let title=Title{episodes:["2027-01-02","2027-01-03",""].map(|day|Episode{
+            unavailable:true,released:day.into(),..Default::default()
+        }).to_vec(),..Default::default()};
+        Arc::make_mut(&mut store.data).active_mut().titles=vec![title.clone(),Title{server:Some(Default::default()),..title}];
+        let at=crate::providers::release_time("2027-01-02").unwrap();
+        store.refresh_air_dates(at-1);
+        assert!(store.data().active().titles[0].episodes[0].unavailable);
+        store.refresh_air_dates(at);
+        let titles=&store.data().active().titles;
+        assert!(!titles[0].episodes[0].unavailable);
+        assert!(titles[0].episodes[1..].iter().chain(&titles[1].episodes).all(|e|e.unavailable));
+    }
     #[test]fn preview_never_creates_the_original_tree(){
         let scratch=tempdir().unwrap();
         let parent=scratch.path().join("Roaming");

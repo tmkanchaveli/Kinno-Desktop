@@ -48,18 +48,18 @@ impl Grid {
     fn layout(ui: &mut Ui, centered_count: Option<usize>) -> Self {
         let width = (ui.available_width() - 8.).max(1.);
         let compact = width < 620. || ui.ctx().content_rect().height() < 550.;
-        let face_size = if compact { 110. } else { 176. };
-        let gap = if compact { 8. } else { 20. };
+        let face_size = if compact { 108. } else { 158. };
+        let gap = if compact { 8. } else { 16. };
         let columns = (((width + gap) / (face_size + gap)).floor() as usize).clamp(1, 6);
-        let cell = ((width + gap) / columns as f32 - gap).min(if compact { 142. } else { 176. });
-        let diameter = (cell - 18.).min(if compact { 120. } else { 158. });
+        let cell = ((width + gap) / columns as f32 - gap).min(if compact { 126. } else { 158. });
+        let diameter = cell - 18.;
         if let Some(n) = centered_count {
             let rows = n.div_ceil(columns) as f32;
             let height = rows * (diameter + if compact { 79. } else { 88. })
-                + if compact { 112. } else { 164. };
-            ui.add_space(((ui.clip_rect().height() - height) * 0.44).max(4.));
+                + if compact { 76. } else { 98. };
+            ui.add_space(((ui.clip_rect().height() - height) * 0.43).max(4.));
         }
-        let area = slot(ui, if compact { 49. } else { 69. });
+        let area = slot(ui, if compact { 36. } else { 46. });
         let text = "Who's watching?";
         describe(ui, area, text, true);
         let heading = if centered_count.is_some() { center } else { line };
@@ -67,10 +67,12 @@ impl Grid {
             ui.painter(),
             area,
             text,
-            if compact { medium(34.) } else { body(58.) },
-            Color32::from_rgb(245, 240, 230),
+            medium(if compact { 27. } else { 36. }),
+            FG,
         );
-        ui.add_space(if compact { 13. } else { 35. });
+        if centered_count.is_none() {
+            ui.add_space(if compact { 12. } else { 20. });
+        }
         Self {
             columns,
             width: cell,
@@ -141,51 +143,42 @@ impl Grid {
         } else {
             radius
         };
-        let fg = Color32::from_rgb(245, 240, 230);
-        let amber = Color32::from_rgb(255, 165, 68);
-        let tint = v.colour.gamma_multiply(0.27);
-        p.circle_filled(c, outer, tint);
-        let r = outer - if compact { 4. } else { 6. };
+        let fg = FG;
+        let tile = Rect::from_center_size(c, Vec2::splat(2. * outer));
+        let corners = if compact { 12 } else { 16 };
+        p.rect_filled(tile, corners, v.colour);
         if let Some(texture) = art.load(v.image) {
-            cover(
-                p,
-                &texture,
-                Rect::from_center_size(c, Vec2::splat(2. * r)),
-                r.ceil() as u8,
-            );
+            cover(p, &texture, tile, corners);
         } else {
-            p.circle_filled(c, r, v.colour);
-            icon(p, c, 1.02 * r, ink(v.colour), Icon::Profile);
-        }
-        if v.current {
-            p.circle_stroke(c, r, Stroke::new(2., fg));
-        }
-        if resp.hovered() {
-            p.circle_stroke(c, outer - 2., Stroke::new(3., amber));
+            icon(p, c, outer, ink(v.colour), Icon::Profile);
         }
         if resp.has_focus() {
-            p.circle_stroke(c, outer + 2., Stroke::new(5., BG));
-            p.circle_stroke(c, outer + 2., Stroke::new(2.5, FOCUS));
+            let high = focus::contrast();
+            let stroke = if high { Stroke::new(3., Color32::YELLOW) } else { Stroke::new(2., FG) };
+            p.rect_stroke(tile.expand(5.), corners + 5, stroke, StrokeKind::Inside);
+        } else {
+            let alpha = if resp.hovered() { 240 } else if v.current { 170 } else { 35 };
+            p.rect_stroke(tile, corners, Stroke::new(1.5, Color32::from_white_alpha(alpha)), StrokeKind::Inside);
         }
         if v.locked {
-            let at = c + vec2(0.69, 0.69) * outer;
-            p.circle_filled(at, 15., BG);
-            icon(p, at, 17., fg, Icon::Lock);
+            let at = tile.right_bottom() - vec2(19., 19.);
+            p.circle_filled(at, 13., Color32::from_black_alpha(205));
+            icon(p, at, 16., fg, Icon::Lock);
         }
         let y = c.y + radius + if compact { 8. } else { 12. };
         center(
             p,
             rect(hitbox.left(), y, self.width, 26.),
             v.name,
-            medium(if compact { 17. } else { 20. }),
+            medium(if compact { 15. } else { 17. }),
             fg,
         );
         center(
             p,
             rect(hitbox.left(), y + 25., self.width, 20.),
             &status,
-            medium(if compact { 13. } else { 15. }),
-            amber,
+            body(13.),
+            if v.current { FG } else { DIM },
         );
         if let Some(token) = v.identifier {
             center(

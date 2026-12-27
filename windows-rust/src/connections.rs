@@ -151,11 +151,12 @@ impl Route{
                         })));
                     }else{self.status.error=Some("Reconnect this server or enable the library in Settings.".into())}
                 }else if let Some(t)=crate::browse::find(d,key)&&t.provider!="local"&&t.provider!="fixture"
-                    &&tmdb::eligible(d,t)&&d.active().discovery.extras.get(key).is_none_or(|x|x.partial||!x.fresh_for(d.active())){
+                    &&let Some(prefs)=tmdb::Choices::for_title(d,t)
+                    &&d.active().discovery.extras.get(key).is_none_or(|x|x.partial||!x.fresh_for(d.active())){
                     let saved=d.active().discovery.extras.get(key).and_then(|v|v.original.as_deref()).unwrap_or(t);
                     let mut title=saved.clone();
                     if title.provider=="tmdb"{title.episodes.clear()}
-                    let prefs=tmdb::Choices::read(d);
+                    let public=title.needs_metadata()&&title.provider=="starter"&&tmdb::starter::active(d);
                     let client=tmdb::Client::from_data(d);
                     let addons=if title.needs_metadata()&&title.provider!="tmdb"{api::metadata_routes(d,&title)}else{vec![]};
                     jobs.push(Some(pool.submit(ctx,move|agent,token|{
@@ -163,6 +164,11 @@ impl Route{
                             tasks::check(token)?;
                             if let Ok(source)=api::metadata_at(agent,&a,&title.kind,&lookup,&title.id){title=source;break}
                         }
+                        if public&&title.needs_metadata(){
+                            tasks::check(token)?;
+                            if let Ok(source)=tmdb::starter::details(agent,&title.kind,&title.id){title=source}
+                        }
+                        tasks::check(token)?;
                         match client.and_then(|c|c.details(agent,token,title.clone(),prefs)){
                             Ok(all)=>Ok(Reply::Dossier(Box::new(all))),
                             Err(_)if !title.episodes.is_empty()=>Ok(Reply::Detail(Box::new(title))),
@@ -296,7 +302,13 @@ impl Route{
             Page::Search=>{
                 let mut seen=BTreeSet::new();let mut all=Vec::new();
                 for r in self.answers.values(){
-                    if let Reply::Hits(titles)=r{all.extend(titles.iter().filter(|t|seen.insert(t.key())).take(300usize.saturating_sub(all.len())).cloned())}
+                    if let Reply::Hits(titles)=r{
+                        // A later provider may be the only one linking the ID
+                        // to another catalog. Preserve that evidence for display
+                        // without copying its IDs into the first provider's data.
+                        all.extend(titles.iter().filter(|t|seen.insert((&t.kind,&t.id,&t.external_ids)))
+                            .take(300usize.saturating_sub(all.len())).cloned())
+                    }
                 }
                 store.results(all)
             }
@@ -340,7 +352,7 @@ impl Connections{
         Ok(Act::Idle)
     }
     pub fn status(&self,page:&Page)->&Status{
-        if matches!(page,Page::Home|Page::Addons|Page::Shelf(_)|Page::Catalog(_)){&self.feed.status}else{&self.route.status}
+        if matches!(page,Page::Home|Page::Addons|Page::Shelf(_)|Page::Explore(crate::nav::Explore{source:Some(_),..})|Page::Catalog(_)){&self.feed.status}else{&self.route.status}
     }
     pub fn adopt(&mut self,key:&str,i:usize,lookup:crate::sourcing::Lookup){
         self.auto=None;
@@ -357,7 +369,7 @@ impl Connections{
     }
     pub fn refresh(&mut self,page:&Page,d:&Data){
         self.watching=Default::default();
-        if matches!(page,Page::Home|Page::Addons|Page::Shelf(_)|Page::Catalog(_)){self.feed.load(d,None)}
+        if matches!(page,Page::Home|Page::Addons|Page::Shelf(_)|Page::Explore(crate::nav::Explore{source:Some(_),..})|Page::Catalog(_)){self.feed.load(d,None)}
         else{self.route=Route::default()}
     }
     pub fn box_page(&mut self,ctx:&Context,pool:&Pool,d:&Data,skip:usize){self.route.box_request(ctx,pool,d,skip)}

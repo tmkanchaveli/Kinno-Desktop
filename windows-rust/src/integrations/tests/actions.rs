@@ -477,6 +477,7 @@ fn ambiguous_send_receipt_requires_explicit_retry_and_new_review_after_replaceme
 #[test]
 fn full_refresh_preserves_both_completion_and_partial_rewatch() {
     let mut s = Server::new(|call| match call.route() {
+        "/sync/last_activities" => err(405),
         "/users/settings" => identity(),
         "/users/me/watchlist/movies/rank" => {
             ok(json!([{"movie":{"ids":{"imdb":"tt1234567"},"title":"Test"}}]))
@@ -509,7 +510,7 @@ fn full_refresh_preserves_both_completion_and_partial_rewatch() {
     assert!(choices.iter().all(|c| c.present == Some(true) && c.enabled));
     choices[1].enqueue(&mut p, &t, None).unwrap();
     assert!(ui::pending(&p, Trakt)[0].label.contains("Mark unwatched"));
-    assert_eq!(s.finish(), 8);
+    assert_eq!(s.finish(), 9);
 }
 
 #[test]

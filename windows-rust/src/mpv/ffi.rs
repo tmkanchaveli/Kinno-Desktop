@@ -26,6 +26,13 @@ struct Event {
     data: Handle,
 }
 #[repr(C)]
+struct LogMessage {
+    prefix: *const c_char,
+    level: *const c_char,
+    text: *const c_char,
+    severity: c_int,
+}
+#[repr(C)]
 struct EndFile {
     reason: c_int,
     error: c_int,
@@ -89,6 +96,7 @@ api! {
     mpv_set_property_string(Handle,*const c_char,*const c_char)->c_int,
     mpv_free(Handle)->(),
     mpv_wait_event(Handle,f64)->*const Event,
+    mpv_request_log_messages(Handle,*const c_char)->c_int,
     mpv_render_context_create(*mut Handle,Handle,*const Param)->c_int,
     mpv_render_context_free(Handle)->(),
     mpv_render_context_set_update_callback(Handle,Option<unsafe extern "C" fn(Handle)>,Handle)->(),
@@ -141,6 +149,7 @@ fn check(code: c_int, what: &str) -> Result<(), String> {
     }
 }
 pub(super) enum Notice {
+    Http(u16),
     Loaded,
     Playing,
     Finished,
@@ -225,12 +234,32 @@ impl Core {
             "Playback command failed",
         )
     }
+    pub fn startup_warnings(&self, enable: bool) {
+        let level = if enable { c"warn" } else { c"no" };
+        // Diagnostic support must never be a prerequisite for playback.
+        unsafe { (self.api.mpv_request_log_messages)(self.ptr, level.as_ptr()) };
+    }
     pub fn next(&self) -> Option<Notice> {
         // SAFETY: all event data are copied here before the worker can call wait_event again.
         let ev = unsafe { (self.api.mpv_wait_event)(self.ptr, 0.).as_ref() }?;
         Some(match ev.id {
             0 => return None,
             1 => Notice::Stop,
+            2 if !ev.data.is_null() => {
+                // SAFETY: mpv_event_log_message and its strings are borrowed
+                // until wait_event. Never copy a URL, header or server reply.
+                let log = unsafe { &*ev.data.cast::<LogMessage>() };
+                if !log.prefix.is_null() && !log.text.is_null()
+                    && unsafe { CStr::from_ptr(log.prefix) } == c"ffmpeg"
+                    && let Some(status) = super::startup::status(unsafe {
+                        CStr::from_ptr(log.text).to_bytes()
+                    })
+                {
+                    Notice::Http(status)
+                } else {
+                    Notice::Other
+                }
+            }
             8 => Notice::Loaded,
             21 => Notice::Playing,
             17 => Notice::Changed,

@@ -141,7 +141,7 @@ impl Live{
                 Page::Sports=>View::Events,Page::TvSettings=>View::Management,_=>View::Stations
             };
             let first=if self.view==View::Stations&&d.active().feeds.is_empty(){"add-feed"}else{self.view.start()};
-            focus::request(first);
+            if !["menu","search","library","settings","profiles","home"].iter().any(|id|focus::waiting_for(id)){focus::request(first)}
             let detect=Pref::Epg.on(d);let key=guide::signature(&d.active().feeds,detect);
             if key!=self.loaded_key||self.snapshot.at==0||guide::seconds()-self.snapshot.schedule_at>=43200{self.refresh(ui.ctx(),store,pool,false)}
             else{self.rebuild(store.data())}
@@ -171,7 +171,7 @@ impl Live{
         }
         if self.route==Some(Page::Sports)&&self.loading.is_none(){self.refresh_matches(ui.ctx(),pool,store.data())}
         if let Some(result)=Ticket::take(&mut self.matching){self.matches=result?}
-        if let Some(result)=Ticket::take(&mut self.tuning){return Ok(Some(result?))}
+        if ui.is_enabled()&&let Some(result)=Ticket::take(&mut self.tuning){return Ok(Some(result?))}
         Ok(None)
     }
     fn show_current(&mut self){

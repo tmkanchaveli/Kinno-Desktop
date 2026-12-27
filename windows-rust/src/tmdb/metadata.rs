@@ -5,13 +5,18 @@ pub struct Extras{
     pub at:u64,pub seasons:BTreeMap<u32,String>,pub similar:Vec<String>,pub parts:Vec<String>,
     pub collection:String,pub original:Option<Box<Title>>,pub partial:bool,
     pub detail_version:u8,
+    pub credits_only:bool,
+    #[serde(skip_serializing_if="Option::is_none")]pub refresh_after:Option<u64>,
     #[serde(skip)] pub reviews:Vec<(String,String)>,
     #[serde(skip)] pub reviews_checked:bool,
 }
 impl Extras{
-    pub fn fresh(&self)->bool{now().checked_sub(self.at).is_some_and(|ms|ms<24*HOUR)}
+    pub fn fresh(&self)->bool{
+        let time=now();
+        time.checked_sub(self.at).is_some_and(|ms|ms<24*HOUR)&&self.refresh_after.is_none_or(|at|time<at)
+    }
     pub fn fresh_for(&self,p:&Profile)->bool{
-        self.detail_version==1&&(self.reviews_checked||!reviews_enabled(p))
+        self.detail_version==DETAIL_VERSION&&(self.credits_only||self.reviews_checked||!reviews_enabled(p))
             &&self.fresh()
     }
 }
@@ -42,9 +47,18 @@ pub fn apply_details(p:&mut Profile,value:Details){
     if let Some(old)=p.titles.iter_mut().find(|t|t.key()==title.key()){*old=title}
     else{p.titles.push(title)}
 }
-#[derive(Clone,Copy)]
-pub struct Choices{art:bool,basic:bool,details:bool,cast:bool,studios:bool,networks:bool,episodes:bool,seasons:bool,related:bool,collections:bool,trailers:bool,reviews:bool}
+#[derive(Clone,Copy,Default)]
+pub struct Choices{art:bool,basic:bool,details:bool,cast:bool,studios:bool,networks:bool,episodes:bool,seasons:bool,related:bool,collections:bool,trailers:bool,reviews:bool,credits_only:bool}
 impl Choices{
+    /// A configured discovery provider can supply people for add-ons with
+    /// bare names. An explicit opt-out always wins, including in old profiles.
+    pub fn for_title(d:&Data,t:&Title)->Option<Self>{
+        if eligible(d,t){return Some(Self::read(d))}
+        (configured(d)&&Key::Tmdb.saved(d).is_none()&&Key::TmdbCast.on(d)&&
+            (t.provider.starts_with("addon-")||t.provider=="starter")&&t.server.is_none()&&
+            matches!(t.kind.as_str(),"movie"|"series")&&imdb(&t.id))
+            .then(||Self{cast:true,art:Key::TmdbArt.on(d),credits_only:true,..Default::default()})
+    }
     pub fn read(d:&Data)->Self{
         use Key::*;
         let active=Tmdb.on(d);
@@ -53,7 +67,7 @@ impl Choices{
             art:use_field(TmdbArt),basic:use_field(TmdbBasic),details:use_field(TmdbDetails),
             cast:use_field(TmdbCast),studios:use_field(TmdbStudios),networks:use_field(TmdbNetworks),
             episodes:use_field(TmdbEpisodes),seasons:use_field(TmdbSeasons),related:use_field(TmdbRelated),
-            collections:use_field(TmdbCollection),trailers:use_field(TmdbTrailers),reviews:reviews_enabled(d.active())
+            collections:use_field(TmdbCollection),trailers:use_field(TmdbTrailers),reviews:reviews_enabled(d.active()),credits_only:false
         }
     }
 }
@@ -129,6 +143,15 @@ impl Client{
         }
         Ok(vec![])
     }
+    /// One lightweight lookup. Never load every season for a saved card.
+    pub fn first_air(&self,a:&ureq::Agent,id:&str)->Result<String>{
+        let row=if let Some(n)=tmdb_id(id){
+            let v=self.get(a,&format!("tv/{n}"),&[])?.ok_or(INVALID)?;
+            if number(&v["id"])!=Some(n){return Err(INVALID.into())}
+            v
+        }else{self.by_imdb(a,"series",id)?};
+        Ok(date(text(&row,"first_air_date")).to_owned())
+    }
     pub fn watching_preview(&self,a:&ureq::Agent,kind:&str,imdb_id:&str)->Result<Title>{
         let row=self.by_imdb(a,kind,imdb_id)?;
         let mut preview=self.preview_item(kind,&row,false).ok_or(INVALID)?;
@@ -137,7 +160,7 @@ impl Client{
         Ok(preview)
     }
     fn overlay(&self,t:&mut Title,v:&V,prefs:Choices){
-        if prefs.art{
+        if prefs.art&&!prefs.credits_only{
             set(&mut t.poster,self.image(text(v,"poster_path"),"w500"));
             set(&mut t.art,self.image(text(v,"backdrop_path"),"w1280"));
         }
@@ -163,22 +186,30 @@ impl Client{
             let mut actors=names(&v["credits"],"cast");
             actors.truncate(12);
             if !actors.is_empty(){
-                t.cast=actors;
+                if !prefs.credits_only||t.cast.is_empty(){t.cast=actors}
                 t.cast_roles.retain(|k,_|t.cast.contains(k));
                 t.cast_photos.retain(|k,_|t.cast.contains(k));
                 for person in list(&v["credits"],"cast").iter().take(32){
                     let name=label(person,"name");
-                    if !t.cast.contains(&name){continue}
+                    let Some(name)=t.cast.iter().find(|n|n.eq_ignore_ascii_case(&name)).cloned()else{continue};
                     let role=label(person,"character");
                     if !role.is_empty(){t.cast_roles.insert(name.clone(),role);}
                     let photo=self.image(text(person,"profile_path"),"w185");
                     if prefs.art&&!photo.is_empty(){t.cast_photos.insert(name,photo);}
                 }
             }
-            let mut directors=list(&v["credits"],"crew").iter().filter(|e|text(e,"job")=="Director")
-                .map(|e|label(e,"name")).filter(|s|!s.is_empty()).take(6).collect::<Vec<_>>();
-            if directors.is_empty(){directors=names(v,"created_by")}
+            let crew=|jobs:&[&str]|{
+                let mut seen=BTreeSet::new();
+                list(&v["credits"],"crew").iter().filter(|e|jobs.contains(&text(e,"job")))
+                    .map(|e|label(e,"name")).filter(|s|!s.is_empty()&&seen.insert(s.to_lowercase()))
+                    .take(12).collect::<Vec<_>>()
+            };
+            let directors=crew(&["Director","Co-Director"]);
+            let writers=crew(&["Writer","Screenplay","Teleplay","Story","Screenstory"]);
+            let creators=names(v,"created_by");
             if !directors.is_empty(){t.director=directors}
+            if !writers.is_empty(){t.writer=writers}
+            if !creators.is_empty(){t.creator=creators}
         }
         if prefs.studios{t.studios=names(v,"production_companies")}
         if prefs.networks{let names=names(v,"networks");if !names.is_empty(){t.networks=names}}
@@ -195,7 +226,9 @@ impl Client{
     }
     pub fn details(&self,a:&ureq::Agent,alive:&AtomicBool,base:Title,prefs:Choices)->Result<Details>{
         let mut t=base.clone();
-        let id=self.resolve(a,&t)?;
+        let id=if prefs.credits_only{
+            number(&self.by_imdb(a,&t.kind,&t.id)?["id"]).ok_or(INVALID)?
+        }else{self.resolve(a,&t)?};
         let mut append=vec!["external_ids"];
         if prefs.cast{append.push("credits")}
         if prefs.related{append.extend(["recommendations","similar"])}
@@ -210,13 +243,19 @@ impl Client{
         let raw=[text(&data,"imdb_id"),text(&data["external_ids"],"imdb_id")].into_iter().find(|s|imdb(s));
         let external=std::iter::once(&t.id).chain(&t.external_ids).find(|v|imdb(v)).cloned();
         if let (Some(p),Some(q))=(external.as_deref(),raw)&&p!=q{return Err("The external title identifiers disagree.".into())}
+        if prefs.credits_only{
+            if !base.metadata||base.external_ids.iter().filter_map(|e|tmdb_id(e)).any(|n|n!=id){return Err(INVALID.into())}
+            self.overlay(&mut t,&data,prefs);
+            let extra=Extras{at:now(),detail_version:DETAIL_VERSION,credits_only:true,original:Some(Box::new(base)),..Default::default()};
+            return Ok(Details{title:t,extra,others:vec![]})
+        }
         let key=format!("tmdb:{id}");
         for key in [Some(key.as_str()),raw].into_iter().flatten(){
             if key!=t.id&&!t.external_ids.iter().any(|s|s==key){t.external_ids.push(key.into())}
         }
         let video=raw.or(external.as_deref()).unwrap_or(&t.id).to_owned();
         self.overlay(&mut t,&data,prefs);
-        let mut extra=Extras{at:now(),detail_version:1,original:Some(Box::new(base)),reviews_checked:prefs.reviews,..Default::default()};
+        let mut extra=Extras{at:now(),detail_version:DETAIL_VERSION,original:Some(Box::new(base)),reviews_checked:prefs.reviews,..Default::default()};
         if prefs.reviews{extra.reviews=reviews(&data["reviews"])}
         let mut others=vec![];
         let day=today();
@@ -282,17 +321,52 @@ impl Client{
                 }
             }
             if native&&t.episodes.is_empty(){return Err("No episodes were returned. Try loading the series again.".into())}
+            if prefs.episodes{
+                tasks::check(alive)?;
+                extra.refresh_after=stills::refresh(&mut t.episodes,raw,prefs.art,extra.at);
+            }
             t.episodes.sort_by_key(|ep|(ep.season==0,ep.season,ep.number));
         }
         if prefs.related{self.related(&data,&t.kind,id,&mut extra,&mut others)}
         t.metadata=true;
-        t.detail_version=Some(1);
+        t.detail_version=Some(DETAIL_VERSION);
         Ok(Details{title:t,extra,others})
     }
 }
 #[cfg(test)]mod tests{
     use super::*;
     use serde_json::json;
+    #[test]fn supplemental_credits_preserve_billing_identity_and_opt_out(){
+        let mut d=Data::default();
+        let client=Client::new("fixture","en").unwrap();
+        let mut t=Title{id:"tt7788".into(),provider:"addon-42".into(),kind:"series".into(),name:"My title".into(),
+            cast:vec!["Lee".into(),"Kim".into()],poster:"saved".into(),..Default::default()};
+        assert!(Choices::for_title(&d,&t).is_none());
+        d.active_mut().settings.insert(CREDENTIAL.into(),"fixture".into());
+        let prefs=Choices::for_title(&d,&t).unwrap();
+        assert!(prefs.credits_only&&prefs.cast&&!prefs.episodes&&!prefs.details&&!prefs.related);
+        let v=json!({"name":"Different","poster_path":"/new.jpg","created_by":[{"name":"Cam"}],
+            "credits":{"cast":[{"name":"KIM","character":"Pilot","profile_path":"/kim.jpg"},{"name":"Other","profile_path":"/x.jpg"}],
+            "crew":[{"name":"Reed","job":"Writer"},{"name":"Reed","job":"Screenplay"},{"name":"Jo","job":"Editor"}]}});
+        client.overlay(&mut t,&v,prefs);
+        assert_eq!(t.name,"My title");assert_eq!(t.poster,"saved");assert_eq!(t.cast,["Lee","Kim"]);
+        assert_eq!(t.cast_photos.len(),1);assert!(t.cast_photos["Kim"].ends_with("/kim.jpg"));
+        assert_eq!(t.cast_roles["Kim"],"Pilot");
+        assert_eq!(t.writer,["Reed"]);assert_eq!(t.creator,["Cam"]);assert!(t.director.is_empty());
+        let settings=&mut d.active_mut().settings;
+        settings.insert(Key::TmdbArt.spec().id.into(),"false".into());
+        assert!(!Choices::for_title(&d,&t).unwrap().art);
+        d.active_mut().settings.insert(Key::TmdbCast.spec().id.into(),"false".into());
+        assert!(Choices::for_title(&d,&t).is_none());
+        d.active_mut().settings.remove(Key::TmdbCast.spec().id);
+        d.active_mut().settings.insert(Key::Tmdb.spec().id.into(),"false".into());
+        assert!(Choices::for_title(&d,&t).is_none());
+        d.active_mut().settings.insert(Key::Tmdb.spec().id.into(),"true".into());
+        assert!(!Choices::for_title(&d,&t).unwrap().credits_only);
+        Key::Tmdb.set(&mut d,None).unwrap();
+        assert!(!Key::Tmdb.on(&d));
+        assert!(Choices::for_title(&d,&t).is_none());
+    }
     #[test]fn similar_supplements_ranked_recommendations_without_self_or_collection_duplicates(){
         let client=Client::new("fixture","en").unwrap();
         let card=|id:u32|json!({"id":id,"title":"Film","poster_path":"/1.jpg"});
@@ -326,7 +400,7 @@ impl Client{
         let mut p=Profile::new(1,"Viewer");
         assert!(reviews_enabled(&p));
         let row=json!({"author":"A\u{202e}B","content":"a".repeat(1800)});
-        let value=Extras{detail_version:1,at:now(),reviews_checked:true,reviews:reviews(&json!({"results":vec![row;9]})),..Default::default()};
+        let value=Extras{detail_version:DETAIL_VERSION,at:now(),reviews_checked:true,reviews:reviews(&json!({"results":vec![row;9]})),..Default::default()};
         assert_eq!(value.reviews.len(),6);
         assert_eq!(value.reviews[0].0,"AB");
         assert_eq!(value.reviews[0].1.len(),1000);

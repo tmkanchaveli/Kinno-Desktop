@@ -43,13 +43,13 @@ impl Player{
         let r=self.menu_bounds(menu,b);
         let (x,y,w,h)=(r.left(),r.top(),r.width(),r.height());
         if menu!=Menu::Party&&ui.input(|i|i.pointer.any_pressed()&&i.pointer.interact_pos().is_some_and(|pt|!r.contains(pt))){self.dismiss();return}
-        let p=ui.painter();p.rect_filled(r,15,Color32::from_rgb(15,22,30));p.rect_stroke(r,15,Stroke::new(1.,LINE),StrokeKind::Inside);
+        let p=ui.painter();p.rect_filled(r,12,Color32::from_gray(25));p.rect_stroke(r,12,Stroke::new(1.,LINE),StrokeKind::Inside);
         if menu==Menu::Party{self.party_ui(ui,r,store.data());return}
-        let symbol=match menu{Menu::Audio=>Icon::Audio,Menu::Captions=>Icon::Cc,Menu::Style=>Icon::Sliders,Menu::Timing=>Icon::Clock,Menu::Sources=>Icon::Grid,Menu::More=>Icon::More,Menu::Speed|Menu::Share=>Icon::Clock,Menu::Chapters|Menu::Episodes=>Icon::Film,Menu::Party=>Icon::Party};
-        icon(p,pos2(x+29.,y+30.),21.,ACCENT,symbol);
+        let symbol=match menu{Menu::Audio=>Icon::Audio,Menu::Captions=>Icon::Cc,Menu::Style=>Icon::Sliders,Menu::Timing=>Icon::Clock,Menu::Sources=>Icon::Sources,Menu::More=>Icon::More,Menu::Speed|Menu::Share=>Icon::Clock,Menu::Chapters|Menu::Episodes=>Icon::Film,Menu::Party=>Icon::Party};
+        icon(p,pos2(x+29.,y+30.),18.,FG,symbol);
         let header=rect(x+51.,y+8.,w-116.,44.);
         describe(ui,header,menu.title(),true);
-        line(p,header,menu.title(),bold(20.),FG);
+        line(p,header,menu.title(),medium(18.),FG);
         if matches!(menu,Menu::Captions|Menu::Audio){
             if menu==Menu::Captions&&!self.transport.burned()&&self.tracks.saved(false)
                 &&click(ui,"caption-default",rect(r.right()-99.,y+8.,44.,44.),"Use profile settings",Icon::Retry,false,Tone::Quiet){
@@ -112,11 +112,13 @@ impl Player{
                 let r=slot(ui,54.);
                 if row(ui,"pip",r,"Picture in picture","",Some(Icon::Pip),None).clicked(){self.toggle_pip(ui.ctx())}
                 let r=slot(ui,54.);
-                if row(ui,"rewind",r,"Back 10 seconds","",Some(Icon::Back),None).clicked(){self.step(-10.,true)}
+                if row(ui,"rewind",r,"Back 10 seconds","",Some(Icon::Rewind),None).clicked(){self.step(-10.,true)}
                 let r=slot(ui,54.);
-                if row(ui,"forward",r,"Forward 10 seconds","",Some(Icon::Next),None).clicked(){self.step(10.,true)}
-                let r=slot(ui,54.);
-                if row(ui,"party-entry",r,"Watch Party","",Some(Icon::Party),None).clicked(){self.open_menu(Menu::Party)}
+                if row(ui,"forward",r,"Forward 10 seconds","",Some(Icon::Forward),None).clicked(){self.step(10.,true)}
+                if !self.is_trailer(){
+                    let r=slot(ui,54.);
+                    if row(ui,"party-entry",r,"Watch Party","",Some(Icon::Party),None).clicked(){self.open_menu(Menu::Party)}
+                }
                 note(ui,&format!("{} × {}    {}    {}    {} dropped frames",self.snap.video_size.0,self.snap.video_size.1,self.snap.codec,self.snap.decoder,self.snap.drops),DIM);
             }
             Menu::Speed=>{
@@ -147,7 +149,7 @@ impl Player{
             }){continue}
             let label=language_name(&track.language);
             let title=if label.is_empty(){if track.label.is_empty(){format!("Track {}",track.id)}else{track.label.clone()}}else{label};
-            let detail=if track.external&&self.transport.info.is_some()&&!track.label.is_empty()&&track.label!=title{&track.label}else if track.external{"External file"}else if track.forced{"Forced"}else if track.label!=title{&track.label}else{""};
+            let detail=if audio&&track.external&&self.is_trailer(){"Trailer audio"}else if track.external&&self.transport.info.is_some()&&!track.label.is_empty()&&track.label!=title{&track.label}else if track.external{"External file"}else if track.forced{"Forced"}else if track.label!=title{&track.label}else{""};
             let r=slot(ui,if detail.is_empty(){47.}else{64.});
             if row(ui,&format!("{kind}-{}",track.id),r,&title,detail,None,Some(current==Some(track.id))).clicked(){
                 picked=Some((Some(track.id),track.language.clone()));

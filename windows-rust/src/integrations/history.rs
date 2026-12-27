@@ -21,6 +21,12 @@ enum Answer {
 pub struct Reply(Answer);
 
 impl Job {
+    pub fn progress(&self) -> Option<SyncProgress> {
+        match &self.0 {
+            Request::Tracker(job) => job.progress(),
+            Request::Kinno(..) => None,
+        }
+    }
     pub fn new(p: &Profile) -> Result<Self> {
         if p.needs_pin() {
             return Err(STALE.into());
@@ -56,11 +62,17 @@ impl Job {
     pub fn run(self, agent: &ureq::Agent, alive: &AtomicBool) -> Result<Reply> {
         tasks::check(alive)?;
         Ok(Reply(match self.0 {
-            Request::Tracker(job) => {
+            Request::Tracker(mut job) => {
                 let provider = job.scope.provider;
+                let super::Request::Sync(plan) = &mut job.request else {
+                    return Err(STALE.into());
+                };
+                let trakt = plan.trakt.take();
                 Answer::Tracker(
                     provider,
-                    Box::new(job.read_only(agent, alive, |client| client.read_history())?),
+                    Box::new(
+                        job.read_only(agent, alive, |client| client.read_history(trakt.as_ref()))?,
+                    ),
                 )
             }
             Request::Kinno(session, viewer) => {
@@ -90,7 +102,28 @@ impl Reply {
                 }
                 let mut snapshot = read.apply(p)?;
                 choices::prepare(p, provider, &mut snapshot)?;
-                project_feed(p, &snapshot, false, true, can_report_skips && provider == Trakt)
+                let result = project_feed(
+                    p,
+                    &snapshot,
+                    false,
+                    true,
+                    can_report_skips && provider == Trakt,
+                )?;
+                if provider == Trakt
+                    && snapshot
+                        .trakt
+                        .as_ref()
+                        .is_some_and(|s| s.deferred.is_empty())
+                {
+                    let account = p.tracking.accounts.get_mut(&provider).ok_or(STALE)?;
+                    let saved = Some(ArcSnapshot(Arc::new(snapshot)));
+                    if account.snapshot.is_some() {
+                        account.snapshot = saved;
+                    } else {
+                        account.trakt_history = saved;
+                    }
+                }
+                Ok(result)
             }
             Answer::Kinno(viewer, apply) => {
                 if p.tracking.effective_progress().is_some()

@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
-//! Native Windows entry point. Opens a private portable preview unless the user
-//! explicitly supplies another isolated data directory.
+//! Native Kinno entry point. The installed app, portable and review roots
+//! have independent process, artwork and profile state.
 mod art;
+mod windows_shell;
+mod upgrade;
+mod trailer;
 mod import_copy;
 use import_copy::CopyJob;
-mod optics;
 mod offline;
 mod live;
 mod account;
@@ -50,6 +52,7 @@ fn run()->Result<()>{
     let mut start=Start::parse()?;
     if start.review.is_some(){kinno_windows::net::isolate()}
     let Claim::Primary(owner)=Owner::with_media(&start.data,std::mem::take(&mut start.links),start.file.as_deref())?else{return Ok(())};
+    let _crash_guard=windows_shell::install(&start.data,env!("CARGO_PKG_VERSION"));
     let mut store=Store::open(&start.data)?;
     if let Some(path)=&start.fixture{review::seed(&mut store,path)?}
     let viewport=ViewportBuilder::default().with_inner_size([start.width,start.height]).with_min_inner_size([390.,320.])
@@ -62,6 +65,9 @@ fn run()->Result<()>{
 }
 
 struct App{
+    tray:windows_shell::Tray,
+    update:upgrade::Update,
+    trailer:trailer::Trailer,
     delivery:trackers::delivery::Delivery,
     invitation:Option<(u8,String,Instant)>,
     store:Store,owner:Owner,peers:cloud::Peers,resolve:cloud::Resolve,cloud:cloud::Panel,guide_cache:kinno_windows::integrations::parental::Cache,activity:activity::Activity,badges:badges::Manager,enrich:enrichment::Setup,plugins:plugins::Manager,trackers:trackers::Setup,skipping:settings::skipping::Panel,metadata:metadata::Setup,servers:media_servers::Manager,collections:collections::Collections,offline:offline::Offline,live:live::Live,brand:Brand,nav:Nav,browse:browse::Browse,forms:views::Forms,viewers:viewers::Viewers,settings:Settings,art:art::Art,
@@ -79,6 +85,7 @@ impl App{
     }
     fn new(ctx:&Context,owner:Owner,store:Store,start:&Start)->Self{
         let loading=Self::engine(ctx);
+        let art=art::Art::new(ctx,&store);
         owner.set_receiver(ctx);
         let mut nav=Nav::start(store.data());
         let mut account=account::AccountPage::default();
@@ -91,8 +98,10 @@ impl App{
         }
         focus::request(nav.current.first());
         Self{delivery:Default::default(),invitation:None,owner,store,peers:Default::default(),resolve:Default::default(),cloud:Default::default(),guide_cache:Default::default(),activity:activity::Activity::new(start.review.as_deref()),badges:Default::default(),enrich:Default::default(),plugins:Default::default(),trackers:Default::default(),skipping:Default::default(),metadata:Default::default(),servers:Default::default(),collections:Default::default(),offline:Default::default(),live:Default::default(),brand:Brand::new(ctx),nav,browse:Default::default(),forms:Default::default(),viewers:Default::default(),settings:Default::default(),
-            art:art::Art::new(ctx),history:Default::default(),reconcile:Default::default(),account,pool:kinno_windows::tasks::Pool::start(),connections:Default::default(),player:None,return_to:None,runtime:None,loading,review:start.review.clone().map(|dir|review::Review::new(dir,start)),
-            scale:start.scale,muted:start.muted,notice:None,zoom:0.,motion:None,system_reduced:platform::reduced_motion()}
+            art:art,history:Default::default(),reconcile:Default::default(),account,pool:kinno_windows::tasks::Pool::start(),connections:Default::default(),player:None,return_to:None,runtime:None,loading,review:start.review.clone().map(|dir|review::Review::new(dir,start)),
+            tray:Default::default(),update:upgrade::Update::new(start),trailer:Default::default(),scale:start.scale,muted:start.muted,
+            notice:windows_shell::report().map(|_|("Kinno closed unexpectedly. See About for the local report.".into(),Instant::now())),
+            zoom:0.,motion:None,system_reduced:platform::reduced_motion()}
     }
     fn notify(&mut self,text:impl Into<String>){self.notice=Some((text.into(),Instant::now()))}
     fn open_file(&mut self,path:&Path)->Result<()>{
@@ -103,6 +112,7 @@ impl App{
         self.nav.go(Page::Detail(key));Ok(())
     }
     fn reset(&mut self,ctx:&Context){
+        self.trailer=Default::default();
         self.invitation=None;
         self.delivery=Default::default();
         settings::clear_private_font(ctx);
@@ -112,10 +122,11 @@ impl App{
             d.remove_by_type::<eframe::egui::scroll_area::State>();
         });
         self.peers=Default::default();self.resolve=Default::default();self.cloud=Default::default();self.guide_cache=Default::default();self.activity.clear();self.enrich=Default::default();self.plugins=Default::default();self.trackers=Default::default();self.live=Default::default();self.servers=Default::default();self.skipping=Default::default();self.metadata=Default::default();self.collections=Default::default();self.history=Default::default();self.reconcile=Default::default();self.offline.back();self.account=Default::default();self.connections=Default::default();self.settings=Settings::default();self.forms=views::Forms::default();self.viewers=Default::default();self.browse=browse::Browse::default();
-        self.art=art::Art::new(ctx);self.notice=None;self.return_to=None;focus::clear(ctx);
+        self.art=art::Art::new(ctx,&self.store);self.notice=None;self.return_to=None;focus::clear(ctx);
         self.nav.reset(Nav::home(self.store.data()));
     }
     fn back(&mut self){
+        if matches!(self.nav.current,Page::Trailer(_)){self.trailer=Default::default()}
         if matches!(self.nav.current,Page::Live|Page::Sports|Page::TvSettings)&&self.live.back(){return}
         if self.nav.current==Page::Import&&self.forms.copying.take().is_some(){focus::request("read-copy");return}
         if self.nav.current==Page::About&&self.forms.back_about(){return}
@@ -164,13 +175,17 @@ impl App{
     }
     fn settings_action(&mut self,ui:&mut Ui)->Act{
         use Destination::*;
+        if self.settings.toolbar(){
+            let nav=browse::top(ui,&self.brand,&mut self.art,self.store.data(),Page::Settings);
+            if !matches!(nav,Act::Idle){return nav}
+        }
         match self.settings.show(ui,&mut self.store,&mut self.art,&self.pool){
-            None=>Act::Idle,Some(Back)=>Act::Back,
+            None=>Act::Idle,
             Some(Display)=>{self.settings.open_display();Act::Idle},
             Some(page)=>Act::Go(match page{
                 Account=>Page::Account,Profiles=>Page::Profiles,Addons=>Page::Addons,Import=>Page::Import,ClearHistory=>Page::ClearHistory,
                 OpenFile=>Page::Open,About=>Page::About,Live=>Page::TvSettings,Downloads=>Page::Downloads,Sync=>Page::Sync,
-                Peers=>Page::Peers,Cloud=>{self.cloud.open(self.settings.search_text());Page::Cloud},Collections=>Page::Collections,Plugins=>Page::Plugins,Scores=>Page::Scores,Posters=>Page::Posters,Activity=>Page::Activity,Badges=>Page::Badges,Trackers=>{self.trackers.open(self.settings.search_text());Page::Trackers},SkipServices=>Page::SkipServices,Metadata=>Page::Metadata,Servers=>Page::Servers,Back|Display=>unreachable!()
+                Peers=>Page::Peers,Cloud=>{self.cloud.open(self.settings.search_text());Page::Cloud},Collections=>Page::Collections,Plugins=>Page::Plugins,Scores=>Page::Scores,Posters=>Page::Posters,Activity=>Page::Activity,Badges=>Page::Badges,Trackers=>{self.trackers.open(self.settings.search_text());Page::Trackers},SkipServices=>Page::SkipServices,Metadata=>Page::Metadata,Servers=>Page::Servers,Display=>unreachable!()
             })
         }
     }
@@ -254,7 +269,10 @@ impl App{
                     self.preview_video(t.id.clone(),t.name.clone(),t.trailer.clone())?;
                 }else{
                     platform::external(&t.trailer)?;
-                    self.go(Page::Trailer(key));focus::request("cancel-handoff")
+                    let confirmed=self.nav.current==Page::Trailer(key.clone());
+                    self.trailer.open(ctx,&self.pool,self.store.root(),&t.trailer,confirmed);
+                    if !confirmed{self.go(Page::Trailer(key))}
+                    focus::request(if self.trailer.enable{"play-trailer"}else{"cancel-handoff"})
                 }
             }
             Act::Handoff(url)=>{platform::open_https(&url)?;self.back()}
@@ -358,12 +376,20 @@ impl App{
                 if q.chars().count()>=2&&Pref::History.on(self.store.data()){
                     self.store.edit(|d|{
                         let items=&mut d.active_mut().history;
-                        items.retain(|h|*h!=q);items.insert(0,q);items.truncate(10);Ok(())
+                        let key=browse::catalog::search_key(&q);
+                        items.retain(|h|browse::catalog::search_key(h)!=key);items.insert(0,q);items.truncate(10);Ok(())
                     })?;
                 }
                 self.go(Page::Detail(key))
             }
-            Act::Forget(n)=>{self.store.edit(|d|{let items=&mut d.active_mut().history;if n<items.len(){items.remove(n);}Ok(())})?;focus::request("find");}
+            Act::Forget(n)=>{self.store.edit(|d|{
+                let items=&mut d.active_mut().history;
+                if let Some(text)=items.get(n){
+                    let key=browse::catalog::search_key(text);
+                    items.retain(|h|browse::catalog::search_key(h)!=key);
+                }
+                Ok(())
+            })?;focus::request("find");}
             Act::Clear=>{self.store.edit(|d|{d.active_mut().history.clear();Ok(())})?;self.back();}
             Act::AddTo(key)=>{self.collections.add_to(key);self.go(Page::Collections)}
             Act::Interrupted(play)=>{
@@ -452,11 +478,12 @@ impl App{
             Page::Addons=>self.connections.show(ui,&self.pool,&mut self.store),
             Page::Profiles=>self.viewers.show(ui,&mut self.store,&mut self.art,&self.pool,self.nav.at_root()),
             Page::Settings=>self.settings_action(ui),
-            Page::Search|Page::Library|Page::Network(_)|Page::Genre(_)|Page::Shelf(_)|Page::Catalog(_)|Page::BoxSet(_)|Page::WatchList|Page::Upcoming|Page::Folder(_)|Page::Open=>self.browse.grid(ui,&mut self.art,d,p,status),
+            Page::Search|Page::Explore(_)|Page::Library|Page::Network(_)|Page::Genre(_)|Page::Shelf(_)|Page::Catalog(_)|Page::BoxSet(_)|Page::WatchList|Page::Upcoming|Page::Folder(_)|Page::Open=>self.browse.grid(ui,&self.brand,&mut self.art,d,p,status),
             Page::Shuffle(key)=>self.browse.shuffle.show(ui,&mut self.art,d,key),
-            Page::Trailer(key)=>browse::handoff(ui,&mut self.art,d,key),
+            Page::Trailer(key)=>browse::handoff(ui,&mut self.art,d,key,&self.trailer),
             Page::Detail(key)=>self.browse.details(ui,&mut self.art,&self.brand,&mut self.store,key,status,&self.pool),
-            _=>self.forms.show(ui,d,p,self.runtime.as_ref().map(|s|match s{Ok(_)=>"libmpv 2.5   ·   Playback engine ready",Err(e)=>e}),&self.brand,&self.pool),
+            Page::About=>self.forms.about.show(ui,self.runtime.as_ref().map(|s|match s{Ok(_)=>"libmpv 2.5   ·   Playback engine ready",Err(e)=>e}),&self.brand,&self.pool,&mut self.update),
+            _=>self.forms.show(ui,d,p),
         }
     }
 }
@@ -472,7 +499,7 @@ impl eframe::App for App{
             review.paste(input)
         }
     }
-    fn update(&mut self,ctx:&Context,_frame:&mut eframe::Frame){
+    fn update(&mut self,ctx:&Context,frame:&mut eframe::Frame){
         kinno_windows::translation::set_language(kinno_windows::customization::effective_language(self.store.data()));
         kinno_windows::mpv::reap(false);
         if let Err(e)=self.offline.jobs.update(&mut self.store){self.notify(e)}
@@ -503,14 +530,17 @@ impl eframe::App for App{
                 s.scroll_animation=if motion{style::ScrollAnimation::none()}else{style::ScrollAnimation::default()};
             });
         }
+        if self.player.is_none()&&self.nav.current==Page::Home&&!browse::navigation::open(ctx){focus::home_arrows(ctx)}
         focus::begin(ctx,self.review.is_some(),Pref::Contrast.on(d));
         self.art.drain(ctx);
         let ready_for_files=self.player.is_none()&&!self.store.data().active().needs_pin()&&self.nav.current!=Page::Profiles;
         // An activation during video, profile choice or import is delivered
         // when that workflow releases the window. The bounded inbox remains
         // owned by the same process, including across a profile unlock.
+        let mut activated=false;
         if ready_for_files&&self.forms.copying.is_none(){
         for message in self.owner.messages().collect::<Vec<_>>(){
+            activated=true;
             ctx.send_viewport_cmd(ViewportCommand::Focus);
             let batch=match message{
                 Activation::Media(path)=>{
@@ -526,6 +556,14 @@ impl eframe::App for App{
                 if let Err(e)=self.activate(ctx,&raw){self.notify(e)}
             }
         }}
+        let can_hide=Pref::Tray.on(self.store.data())&&ready_for_files&&self.forms.copying.is_none()
+            &&!matches!(self.nav.current,Page::Import|Page::Account|Page::Sync|Page::Resume);
+        self.tray.handle(ctx,frame,can_hide,self.offline.jobs.working(),activated);
+        if self.tray.hidden(){return}
+        let busy=self.player.is_some()||self.offline.jobs.working()||self.forms.copying.is_some()||activated;
+        if let Some(message)=self.update.tick(ctx,&self.pool,&self.store,&self.nav.current,busy){
+            self.notify(message)
+        }
         if !matches!(self.nav.current,Page::Live|Page::Sports|Page::TvSettings){self.live.deactivate()}
         if self.nav.current!=Page::Import{self.forms.copying=None}
         if self.nav.current!=Page::Servers{self.servers.suspend()}
@@ -558,8 +596,9 @@ impl eframe::App for App{
         let mut action=Act::Idle;
         if self.player.is_none(){
             let esc=ctx.input_mut(|i|i.consume_key(Modifiers::NONE,Key::Escape));
-            if (esc && !browse::card_style::dismiss_preview(ctx))||ctx.input(|i|i.pointer.button_pressed(PointerButton::Extra1)){self.notice=None;self.back();}
-            if !self.store.data().active().needs_pin()&&self.nav.current!=Page::Profiles{
+            if (esc||ctx.input(|i|i.pointer.button_pressed(PointerButton::Extra1)))&&!browse::navigation::dismiss(ctx)
+                &&!browse::card_style::dismiss_preview(ctx){self.notice=None;self.back();}
+            if !self.store.data().active().needs_pin()&&self.nav.current!=Page::Profiles&&!browse::navigation::open(ctx){
                 if ctx.input_mut(|i|i.consume_key(Modifiers::CTRL,Key::O)){action=Act::File}
                 else if ctx.input_mut(|i|i.consume_key(Modifiers::CTRL,Key::Comma)){self.go(Page::Settings)}
                 else if ctx.input_mut(|i|i.consume_key(Modifiers::CTRL,Key::K)){self.go(Page::Search);focus::request("find")}
@@ -568,6 +607,21 @@ impl eframe::App for App{
                     &&let Err(e)=self.open_file(&path){self.notify(e)}
             }
         }
+        if self.player.is_none()&&let Page::Trailer(key)=&self.nav.current{
+            if let Some(stream)=self.trailer.take()
+                &&let Some(t)=browse::find(self.store.data(),key){
+                let (id,name)=(t.id.clone(),t.name.clone());
+                self.nav.back(self.store.data());
+                let anchor=if focus::waiting_for("trailer-watch"){"trailer-watch"}else{"trailer"};
+                match self.preview_video(id,name,stream.video){
+                    Ok(())=>{
+                        self.return_to=Some(anchor.into());
+                        if let Some(player)=&mut self.player{player.trailer_id=Some(stream.id);player.trailer_audio=stream.audio}
+                    }
+                    Err(error)=>self.notify(error),
+                }
+            }
+        }else{self.trailer=Default::default()}
         self.store.retain_routes(self.nav.titles());
         self.browse.guard_comments(&self.nav.current,self.store.data());
         self.browse.guard_tracking(&self.nav.current,self.store.data());
@@ -592,7 +646,13 @@ impl eframe::App for App{
                 player.guard_close(ctx,&mut self.store);
                 exit=player.show(&mut surface_ui,&mut self.store,self.runtime.as_ref(),&self.brand,&mut self.art);
             }else{
-                let clicked=self.normal(&mut surface_ui);
+                let menu=browse::navigation::active(ctx,&self.nav.current,self.store.data());
+                if menu{
+                    surface_ui.disable();surface_ui.set_opacity(1.);
+                    ctx.accesskit_node_builder(surface_ui.unique_id(),|node|node.set_hidden());
+                }
+                let mut clicked=self.normal(&mut surface_ui);
+                if menu{clicked=browse::navigation::panel(ui,&self.nav.current,self.store.data())}
                 if !matches!(clicked,Act::Idle){action=clicked}
             }
             if let Some((text,since))=&self.notice{
@@ -624,6 +684,7 @@ impl eframe::App for App{
         if !matches!(exit,Exit::Stay){
             ctx.request_repaint();
             self.live.stop_tuning();
+            let trailer=self.player.as_ref().is_some_and(Player::is_trailer);
             if let Some(mut player)=self.player.take(){
                 player.finish_tracking(&mut self.store);
                 if let Exit::Choose(key,i)=&exit&&let Some(lookup)=player.take_lookup(*i){
@@ -632,10 +693,18 @@ impl eframe::App for App{
                 if let Some(deck)=player.take_deck(){self.browse.player_deck=deck}
                 self.browse.home_deck.clear_pick();self.browse.detail_deck.clear_pick();
             }
-            if self.store.data().active().interrupted.is_some()&&let Err(e)=self.store.edit(|d|{d.active_mut().interrupted=None;Ok(())}){self.notify(e)}
+            if !trailer&&self.store.data().active().interrupted.is_some()&&let Err(e)=self.store.edit(|d|{d.active_mut().interrupted=None;Ok(())}){self.notify(e)}
             if let Some(id)=self.return_to.take(){focus::request(id)}
             if matches!(exit,Exit::Account){action=Act::Go(Page::Account)}
-            if let Exit::Choose(key,i)=exit{action=Act::Go(Page::Sources(key,i))}
+            if let Exit::Choose(key,i)=exit{
+                if trailer {
+                    if let Page::Detail(key)=&self.nav.current{
+                        self.go(Page::Trailer(key.clone()));
+                        self.trailer.error=Some("This trailer couldn't play here.".into());
+                        focus::request("cancel-handoff");
+                    }
+                }else{action=Act::Go(Page::Sources(key,i))}
+            }
         }
         if !matches!(action,Act::Idle){ctx.request_repaint()}
         if let Err(e)=self.act(ctx,action){self.notify(e)}
@@ -650,12 +719,11 @@ impl eframe::App for App{
             review.tick(ctx,route,&self.store,self.player.as_ref().map(Player::metrics),self.runtime.is_some());
         }
     }
-    fn on_exit(&mut self,gl:Option<&eframe::glow::Context>){
+    fn on_exit(&mut self,_gl:Option<&eframe::glow::Context>){
         self.activity.shutdown();
-        if let Some(gl)=gl{optics::destroy(gl)}
         if let Some(mut player)=self.player.take()&&player.save(&mut self.store,false).is_ok(){
             player.finish_tracking(&mut self.store);
-            let _=self.store.edit(|d|{d.active_mut().interrupted=None;Ok(())});
+            if !player.is_trailer(){let _=self.store.edit(|d|{d.active_mut().interrupted=None;Ok(())});}
         }
         self.delivery.finish(&mut self.store,&self.pool);
         kinno_windows::integrations::actions::suspend_automatic(self.store.data().active());

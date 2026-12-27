@@ -1621,7 +1621,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kinno-windows"
-version = "0.0.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "eframe",
@@ -1629,6 +1629,7 @@ dependencies = [
  "image",
  "libloading",
  "quick-xml 0.39.4",
+ "raw-window-handle",
  "regex",
  "resvg",
  "ring",

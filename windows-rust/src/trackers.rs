@@ -36,6 +36,7 @@ pub struct Setup{
     managing:bool,return_list:Option<String>,browsing:bool,list:Option<usize>,filter:String,displayed:usize,
     entry:String,secret:String,
     device:Option<Device>,busy:Option<Ticket<Reply>>,screen:Screen,
+    phase:Option<integrations::SyncProgress>,
     after:Option<Provider>,error:String,notice:String,previous:Screen,busy_focus:Option<&'static str>,
 }
 impl Setup{
@@ -104,6 +105,7 @@ impl Setup{
         match job{
             Ok(job)=>{
                 self.error.clear();self.notice.clear();
+                self.phase=job.progress();
                 self.busy=Some(pool.submit(ctx,move|agent,alive|job.run(agent,alive)));
                 if self.device.is_none(){self.busy_focus.get_or_insert("tracker-read");focus::request("tracker-cancel")}
             }
@@ -124,6 +126,7 @@ impl Setup{
         let Some(p)=self.selected else{return};
         self.browser_tick(ctx,store,p);
         if let Some(reply)=Ticket::take(&mut self.busy){
+            self.phase=None;
             let was_browser=std::mem::take(&mut self.browser.exchange);
             let outcome=reply.and_then(|answer|store.edit(|d|answer.apply(d.active_mut())));
             self.error.clear();self.notice.clear();
@@ -244,7 +247,11 @@ impl Setup{
                 "device"=>self.verification(ui),
                 "visibility"=>self.visibility(ui,store,pool),
                 "busy"=>{
-                    note(ui,"Contacting the service…",DIM);
+                    let status=self.phase.as_ref().map(|phase|{
+                        ui.ctx().request_repaint_after(Duration::from_millis(300));
+                        phase.label()
+                    });
+                    note(ui,status.as_deref().filter(|s|!s.is_empty()).unwrap_or("Contacting the service…"),DIM);
                     let r=slot(ui,54.);
                     if text_button(ui,"tracker-cancel",r,"Cancel",Tone::Neutral){if self.browser.exchange{self.stop_browser(store,provider)}else{action=Act::Back}}
                 }
@@ -544,9 +551,11 @@ impl Setup{
             let by_id=feed.titles.iter().enumerate().map(|(i,t)|(t.key(),i)).collect::<std::collections::HashMap<_,_>>();
             l.titles.iter().filter_map(|k|by_id.get(k).copied()).collect::<Vec<_>>()
         }else{(0..feed.titles.len()).collect()};
-        for i in order{
-            let t=&feed.titles[i];
-            if !query.is_empty()&&!t.name.to_lowercase().contains(&query){continue}
+        let cards=order.into_iter().map(|i|&feed.titles[i])
+            .filter(|t|query.is_empty()||t.name.to_lowercase().contains(&query)).collect();
+        use crate::browse::catalog::{distinct,Keep};
+        for t in distinct(ui.ctx(),store.data(),cards,Keep::First){
+            let i=crate::browse::token(t);
             if count>=self.displayed{
                 let r=slot(ui,55.);
                 if text_button(ui,"more-tracker-titles",r,"Show more",Tone::Neutral){
@@ -568,7 +577,7 @@ impl Setup{
         if let Some(t)=open{
             match store.edit(|d|{
                 let profile=d.active_mut();
-                if let Some(k)=integrations::local_key(profile,&t)?{
+                if let Some(k)=integrations::preview_key(profile,&t,p)?{
                     integrations::choices::remember_origin(profile,&k,&t,p);
                     return Ok(k)
                 }

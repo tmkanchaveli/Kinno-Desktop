@@ -10,7 +10,7 @@ pub(crate) mod skipping;
 pub(crate) use fonts::clear_private_font;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Destination{Display,Back,Account,Profiles,Addons,Import,ClearHistory,OpenFile,About,Live,Downloads,Sync,Collections,Servers,Metadata,Trackers,Plugins,Scores,Posters,Activity,Badges,Cloud,Peers,SkipServices}
+pub enum Destination{Display,Account,Profiles,Addons,Import,ClearHistory,OpenFile,About,Live,Downloads,Sync,Collections,Servers,Metadata,Trackers,Plugins,Scores,Posters,Activity,Badges,Cloud,Peers,SkipServices}
 impl Destination{
     fn entries()->&'static [(Self,Group,&'static str,&'static str,&'static str)]{
         use Destination::*;
@@ -44,7 +44,7 @@ impl Destination{
 #[derive(Default)]
 pub struct Settings{
     display:Option<display::Editor>,
-    group:Group,query:String,topics:bool,editor:Option<Key>,draft:String,
+    group:Group,query:String,inside:bool,editor:Option<Key>,draft:String,
     previous_rule:Option<String>,reset_style:bool,
     fonts:fonts::Picker,
     allowed:std::collections::BTreeSet<String>,
@@ -66,7 +66,7 @@ impl Settings{
     }
     pub fn search_text(&self)->&str{&self.query}
     pub fn title_settings(&mut self,key:Key){
-        *self=Self{group:key.spec().group,..Default::default()};
+        *self=Self{group:key.spec().group,inside:true,..Default::default()};
         focus::request(id(key));
     }
     pub fn open_display(&mut self){
@@ -74,8 +74,9 @@ impl Settings{
         focus::request("display-language");
     }
     pub fn mode(&self)->&'static str{
-        if self.display.is_some(){"appearance"}else if self.failed.is_some(){"save-error"}else if self.editor.is_some(){"editor"}else if self.topics{"topics"}else{"settings"}
+        if self.display.is_some(){"appearance"}else if self.failed.is_some(){"save-error"}else if self.editor.is_some(){"editor"}else{"settings"}
     }
+    pub fn toolbar(&self)->bool{self.mode()=="settings"&&!self.reset_style}
     pub fn back(&mut self)->bool{
         if let Some(editor)=self.display.as_mut(){
             if !editor.back(){self.display=None;focus::request("setting-Display")}
@@ -87,9 +88,12 @@ impl Settings{
             focus::request(if self.editor.is_some(){match key.spec().kind{Kind::Swatches(_)=>"custom-color".into(),Kind::Checks(_)=>"apply".into(),Kind::Pick(_)=>format!("option-{}",key.spec().default),_=>"choice-search".into()}}else{id(key)});return true
         }
         if let Some(key)=self.editor.take(){self.draft.clear();self.previous_rule=None;focus::request(id(key));return true}
-        if self.topics{self.topics=false;focus::request("topics");return true}
         if !self.query.is_empty(){self.query.clear();focus::request("setting-search");return true}
-        if self.custom{self.custom=false;focus::request("changes");return true}
+        if self.custom{self.custom=false;focus::request("setting-search");return true}
+        if self.inside{
+            self.inside=false;self.undo=None;self.notice.clear();
+            focus::request(format!("group-{:?}",self.group));return true
+        }
         false
     }
     pub fn show(&mut self,ui:&mut Ui,store:&mut Store,art:&mut crate::art::Art,pool:&kinno_windows::tasks::Pool)->Option<Destination>{
@@ -340,65 +344,24 @@ impl Settings{
                 }
                 _=>{}
             }
-        }else if self.topics{
-            if head(ui,"Browse settings",None){self.back();return None}
-            vertical(ui,"topic-list",b.body(80.),|ui|self.categories(ui,false));
         }else{
-            let sidebar=(b.w*0.25).clamp(257.,310.);
-            let margin=(b.w*0.045).clamp(26.,72.);
-            let width=if wide{(b.w-sidebar-margin*2.).min(895.)}else{b.inner()};
-            let x=if wide{sidebar+(b.w-sidebar-width)*0.5}else{b.side};
+            let width=b.inner().min(682.)-9.;
+            let x=(b.w-width)*0.5;
             let changed=Key::ALL.iter().copied().filter(|k|modified(*k,data)&&k.available(data)).collect::<Vec<_>>();
-            let find_rect=if wide{
-                let p=ui.painter();
-                p.rect_filled(rect(0.,0.,sidebar,b.h),0,SIDE);
-                p.vline(sidebar,0.0..=b.h,Stroke::new(1.,HAIRLINE));
-                if click(ui,"back",rect(23.,23.,46.,46.),"Back",Icon::Back,false,Tone::Neutral){if !self.back(){return Some(Destination::Back)}return None}
-                describe(ui,rect(82.,20.,sidebar-89.,52.),tr("Settings"),true);
-                line(p,rect(82.,20.,sidebar-89.,52.),tr("Settings"),bold(30.),FG);
-                rect(20.,94.,sidebar-40.,48.)
-            }else{
-                if head(ui,tr("Settings"),None){if !self.back(){return Some(Destination::Back)}return None}
-                if width>412.{
-                    ui.painter().text(pos2(b.end-128.,40.),Align2::RIGHT_CENTER,shorten(&data.active().name,12),medium(14.),DIM);
-                }
-                if click(ui,"topics",rect(b.end-112.,18.,112.,44.),"Browse",Icon::Grid,true,Tone::Neutral){
-                    self.topics=true;focus::request(format!("group-{:?}",self.group));
-                }
-                rect(b.side,80.,width,48.)
-            };
+            let start=crate::browse::navigation::HEIGHT+if b.h>=630.{16.}else{0.};
+            let find_rect=rect(x,start+53.,width,42.);
             let (typed,enter)=search(ui,"setting-search",find_rect,&mut self.query,"Search settings");
             if typed{self.notice.clear();self.undo=None;self.custom=false}
-            if wide{
-                let show_user=b.h>=520.;
-                let bottom=if show_user{b.h-91.}else{b.h-6.};
-                vertical(ui,"side-settings",rect(14.,163.,sidebar-21.,bottom-163.),|ui|self.categories(ui,true));
-                if show_user{
-                    let p=ui.painter();
-                    let r=rect(17.,b.h-79.,sidebar-34.,63.);
-                    let resp=hit(ui,"settings-profile",r,&format!("Change profile, {}",data.active().name),None);
-                    if resp.hovered(){p.rect_filled(r,12,HOVER);}
-                    if resp.has_focus(){outline(p,r,12)}
-                    let c=r.left_center()+vec2(33.,0.);
-                    let color=crate::viewers::colour(&data.active().identity.colour);
-                    p.circle_filled(c,20.,color);
-                    p.text(c,Align2::CENTER_CENTER,data.active().name.chars().next().unwrap_or('?').to_uppercase().to_string(),bold(18.),crate::viewers::ink(color));
-                    line(p,rect(r.left()+68.,r.top()+7.,r.width()-102.,24.),&data.active().name,medium(16.),FG);
-                    line(p,rect(r.left()+68.,r.top()+30.,r.width()-102.,24.),"Switch profile",body(14.),DIM);
-                    icon(p,r.right_center()-vec2(19.,0.),17.,DIM,Icon::Next);
-                    if resp.clicked(){result=Some(Destination::Profiles)}
-                }
-            }
             let querying=!self.query.trim().is_empty();
-            let title=if querying{"Search results"}else if self.custom{"Changed settings"}else{self.group.label()};
-            let title=tr(title);
-            let start=if wide{31.}else{138.};
+            let directory=!querying&&!self.custom&&!self.inside;
+            let title=tr(if querying{"Search results"}else if self.custom{"Changed settings"}else if directory{"Settings"}else{self.group.label()});
             let compact=width<455.;
             let show_changes=!changed.is_empty()||self.custom;
             let button_w=if compact{88.}else if wide&&width>=615.{213.}else{134.};
-            let mut h_size=if wide&&width>=615.{34.}else if compact{20.}else{24.};
+            let mut h_size=if wide&&width>=615.{27.}else if compact{21.}else{24.};
             let header=rect(x,start,width-if show_changes{button_w+9.}else{0.},51.);
             if ui.painter().layout_no_wrap(title.into(),bold(h_size),FG).size().x>header.width(){h_size-=3.}
+            describe(ui,header,title,true);
             line(ui.painter(),header,title,bold(h_size),FG);
             if show_changes{
                 let count=changed.len();
@@ -408,6 +371,10 @@ impl Settings{
                     if self.custom{Tone::Selected}else{Tone::Neutral}).clicked(){
                     self.query.clear();self.custom=!self.custom;self.undo=None;self.notice.clear();focus::request("changes");
                 }
+            }
+            let mut top=find_rect.bottom()+10.;
+            if directory{
+                return vertical(ui,"settings-groups",rect(x-4.,top,width+17.,b.h-top-7.),|ui|self.categories(ui,data,art));
             }
             let mut keys=if self.custom{changed}else{Key::results(data,self.group,&self.query)};
             if self.custom{keys.sort_by_key(|k|k.device())}
@@ -428,7 +395,6 @@ impl Settings{
                 self.query.split_whitespace().all(|w|haystack.contains(&w.to_lowercase()))
             }).collect::<Vec<_>>();
             let seed=if self.custom{"changed-prefs".into()}else if querying{"filtered-prefs".into()}else{format!("prefs-{:?}",self.group)};
-            let mut top=if wide{96.}else{191.};
             if !self.notice.is_empty(){
                 let a=rect(x,top,width,48.);
                 ui.painter().rect_filled(a,10,SECTION);
@@ -450,7 +416,7 @@ impl Settings{
                 colors::preview(ui,art,rect(x,top,width-8.,h),data,None);
                 top+=h+11.;
             }
-            vertical(ui,&seed,rect(x-4.,top,width+8.,b.h-top-7.),|ui|{
+            vertical(ui,&seed,rect(x-4.,top,width+17.,b.h-top-7.),|ui|{
                 if keys.is_empty()&&links.is_empty()&&provider.is_none()&&!reset_search{
                     note(ui,if self.custom{"All active settings use their defaults."}else{"No matching settings for this profile. Try a shorter search or choose a topic."},DIM);
                 }
@@ -515,7 +481,7 @@ impl Settings{
                         let r=slot(ui,(text.y+53.).max(if wide{77.}else{71.}));
                         if idx>0{separator(ui,r)}
                         let ico=match dest{
-                            Destination::Display=>Icon::Wand,Destination::Metadata|Destination::Posters=>Icon::Film,Destination::Scores=>Icon::Star,Destination::Profiles=>Icon::Users,Destination::Account=>Icon::Profile,Destination::Addons|Destination::Servers=>Icon::Grid,
+                            Destination::Display=>Icon::Wand,Destination::Metadata=>Icon::Metadata,Destination::Posters=>Icon::Film,Destination::Scores=>Icon::Star,Destination::Profiles=>Icon::Users,Destination::Account=>Icon::Profile,Destination::Addons=>Icon::Addon,Destination::Servers=>Icon::Servers,
                             Destination::Peers=>Icon::Users,Destination::Cloud=>Icon::Bolt,Destination::Badges=>Icon::Grid,Destination::Plugins=>Icon::Orbit,Destination::Trackers|Destination::Activity=>Icon::Pulse,Destination::Sync=>Icon::Retry,Destination::Import|Destination::Downloads=>Icon::Download,
                             Destination::SkipServices=>Icon::Forward,Destination::Live=>Icon::Live,Destination::ClearHistory=>Icon::Clock,Destination::About=>Icon::Info,
                             _=>Icon::Folder,
@@ -549,30 +515,68 @@ impl Settings{
         }
         result
     }
-    fn categories(&mut self,ui:&mut Ui,wide:bool){
+    fn categories(&mut self,ui:&mut Ui,data:&Data,art:&mut crate::art::Art)->Option<Destination>{
+        let mut next=None;
+        let panel=surface(ui);
+        let profile=data.active();
+        let r=slot(ui,58.).shrink2(vec2(3.,1.));
+        let name=format!("{}   ·   {}",tr("Switch profile"),profile.name);
+        let resp=hit(ui,"settings-profile",r,&name,None);
+        let p=ui.painter();
+        hover(p,r,8,&resp);
+        if resp.has_focus(){outline(p,r,8)}
+        let pic=Rect::from_center_size(r.left_center()+vec2(30.,0.),vec2(34.,34.));
+        crate::viewers::avatar(ui,pic,profile,art);
+        line(p,rect(r.left()+59.,r.top()+5.,r.width()-98.,24.),&profile.name,medium(15.),FG);
+        line(p,rect(r.left()+59.,r.top()+27.,r.width()-98.,22.),tr("Switch profile"),body(13.),DIM);
+        icon(p,r.right_center()-vec2(20.,0.),15.,DIM,Icon::Next);
+        if resp.clicked(){next=Some(Destination::Profiles)}
+        if category(ui,"setting-Account","Kinno account",Icon::Profile,true){next=Some(Destination::Account)}
+        close_surface(ui,panel);
+        group_title(ui,"Preferences",false);
+        let panel=surface(ui);
+        if category(ui,"setting-Display","Appearance",Icon::Wand,false){next=Some(Destination::Display)}
         for group in Group::ALL{
-            let r=slot(ui,if wide{55.}else{57.}).shrink2(vec2(0.,3.));
-            let on=self.group==group&&self.query.is_empty()&&!self.custom;
-            let resp=hit(ui,&format!("group-{group:?}"),r,tr(group.label()),Some(on));
-            let p=ui.painter();
-            if on{
-                finish(p,r,12,rgb(0x3f2a20),rgb(0x30231e),Color32::from_rgba_unmultiplied(235,140,64,67));
-                p.rect_filled(rect(r.left()+1.,r.center().y-11.,3.,22.),2,ACCENT);
-            }
-            hover(p,r,12,&resp);
-            if resp.has_focus(){outline(p,r,12)}
-            let symbol=match group{
-                Group::Quick=>Icon::Sliders,Group::Tracks=>Icon::Cc,Group::Playback=>Icon::Play,Group::Sources=>Icon::Grid,
-                Group::Home=>Icon::Home,Group::Pc=>Icon::Live,Group::Metadata=>Icon::Film,Group::Services=>Icon::Users,
-            };
-            icon(p,r.left_center()+vec2(26.,0.),20.,if on{ACCENT}else{DIM},symbol);
-            line(p,rect(r.left()+50.,r.top(),r.width()-55.,r.height()),tr(group.label()),medium(16.),if on||resp.hovered(){FG}else{DIM});
-            if resp.clicked(){
-                self.group=group;self.query.clear();self.topics=false;self.custom=false;self.undo=None;self.notice.clear();
-                if !wide{focus::request("topics")}
-            }
+            if matches!(group,Group::Services|Group::Pc){continue}
+            self.topic(ui,group,true);
+        }
+        close_surface(ui,panel);
+        group_title(ui,"More",false);
+        let panel=surface(ui);
+        if category(ui,"setting-Addons","Add-ons",Icon::Addon,false){next=Some(Destination::Addons)}
+        self.topic(ui,Group::Services,true);
+        self.topic(ui,Group::Pc,true);
+        if category(ui,"setting-About","About Kinno",Icon::Info,true){next=Some(Destination::About)}
+        close_surface(ui,panel);
+        ui.add_space(20.);
+        next
+    }
+    fn topic(&mut self,ui:&mut Ui,group:Group,divider:bool){
+        let glyph=match group{
+            Group::Quick=>Icon::Sliders,Group::Tracks=>Icon::Cc,Group::Playback=>Icon::Playback,Group::Sources=>Icon::Sources,
+            Group::Home=>Icon::Home,Group::Pc=>Icon::Monitor,Group::Metadata=>Icon::Metadata,Group::Services=>Icon::Users,
+        };
+        if category(ui,&format!("group-{group:?}"),group.label(),glyph,divider){
+            self.group=group;self.inside=true;self.query.clear();self.custom=false;self.undo=None;self.notice.clear();
+            focus::request("setting-search");
         }
     }
+}
+fn category(ui:&mut Ui,id:&str,title:&str,glyph:Icon,divider:bool)->bool{
+    let r=slot(ui,42.);
+    if divider{separator(ui,r)}
+    let area=r.shrink2(vec2(3.,1.));
+    let title=tr(title);
+    let response=hit(ui,id,area,title,None);
+    let p=ui.painter();
+    if ui.is_rect_visible(area){
+        hover(p,area,8,&response);
+        if response.has_focus(){outline(p,area,8)}
+        icon(p,area.left_center()+vec2(20.,0.),17.,FG,glyph);
+        line(p,rect(area.left()+43.,area.top(),area.width()-80.,area.height()),title,body(14.),FG);
+        icon(p,area.right_center()-vec2(20.,0.),15.,DIM,Icon::Next);
+    }
+    response.clicked()
 }
 fn shorten(s:&str,max:usize)->String{
     let mut text=s.chars().take(max).collect::<String>();
@@ -584,12 +588,12 @@ fn section(group:Group,key:Key)->&'static str{
     match group{
         Group::Quick=>if matches!(key,Live|Sports){"Navigation"}else{"Watching"},
         Group::Tracks=>match key{AutoSync|FlexibleSync|SyncTolerance=>"Subtitle sync",Audio|AudioFallback|RememberDelay=>"Audio",Size|Offset|Bold|Outline|Border|CaptionColor|CaptionBack|EdgeColor|Face|Shadow|ShadowSize|ShadowOpacity=>"Subtitle appearance",_=>"Captions"},
-        Group::Playback=>match key{Chapters|ChapterTitle|Skip|AutoSkip|Guide=>"Chapters and skips",Next|NextFallback|ReuseGroup|SameGroup|NextThreshold|NextPercent|NextMinutes=>"Next episode",Decode=>"Picture",_=>"Player"},
+        Group::Playback=>match key{Chapters|ChapterTitle|Skip|AutoSkip|Guide=>"Chapters and skips",Next|StillWatching|NextFallback|ReuseGroup|SameGroup|NextThreshold|NextPercent|NextMinutes=>"Next episode",Decode=>"Picture",_=>"Player"},
         Group::Sources=>match key{Reuse|ReuseFor=>"Last source",BadgeLogo|BadgeSize|BadgePosition|BadgePlayer|SourceBackdrop=>"Source list",_=>"Automatic selection"},
         Group::Metadata=>match key{PosterScreens=>"Posters",Ratings|HeroRatings=>"Ratings",ScoreImdb|ScoreTmdb|ScoreCritics|ScoreMeta|ScoreTrakt|ScoreLetterboxd|ScoreAudience|ScoreAnime=>"Rating sources",Tmdb|TmdbLanguage=>"Catalog and discovery",MoreSource|TmdbRelated|TmdbCollection|TmdbTrailers=>"Explore",_=>"Title details"},
         Group::Services=>match key{PersonalRating|AnimeIds=>"Watch trackers",_=>"Live TV"},
         Group::Home=>match key{Live|Sports|Grid=>"Navigation",Hero|Upcoming|CatalogType=>"Discovery",History=>"Search",_=>"Continue Watching"},
-        Group::Pc=>if key==Activity{"Privacy"}else if matches!(key,Scale|Contrast|Motion){"Accessibility"}else{"Startup and sound"},
+        Group::Pc=>if key==Activity{"Privacy"}else if matches!(key,Scale|Contrast|Motion){"Accessibility"}else if matches!(key,Updates|Tray){"Windows"}else{"Startup and sound"},
     }
 }
 fn shown(key:Key,data:&Data)->String{
@@ -604,8 +608,9 @@ fn modified(key:Key,data:&Data)->bool{
     key.saved(data).is_some_and(|s|key.validate(s).is_err()||key.value(data)!=key.spec().default)
 }
 fn group_title(ui:&mut Ui,s:&str,wide:bool){
-    let a=slot(ui,if wide{52.}else{41.});
-    line(ui.painter(),a,tr(s),medium(if wide{17.}else{15.}),if wide{FG}else{DIM})
+    let a=slot(ui,if wide{38.}else{34.});
+    describe(ui,a,tr(s),true);
+    line(ui.painter(),a,tr(s),medium(13.5),DIM)
 }
 fn surface(ui:&mut Ui)->(egui::layers::ShapeIdx,Rect){
     let shape=ui.painter().add(Shape::Noop);
@@ -615,7 +620,7 @@ fn surface(ui:&mut Ui)->(egui::layers::ShapeIdx,Rect){
 fn close_surface(ui:&mut Ui,(shape,r):(egui::layers::ShapeIdx,Rect)){
     let end=slot(ui,3.);
     let area=r.union(end);
-    ui.painter().set(shape,egui::epaint::RectShape::new(area,15,SECTION,Stroke::new(1.,HAIRLINE),StrokeKind::Inside));
+    ui.painter().set(shape,egui::epaint::RectShape::new(area,10,SECTION,Stroke::new(1.,HAIRLINE),StrokeKind::Inside));
     ui.add_space(9.);
 }
 fn separator(ui:&Ui,r:Rect){
@@ -636,7 +641,7 @@ fn setting_row(ui:&mut Ui,key:Key,data:&Data,enter:bool,divider:bool,wide:bool,c
         Kind::Number(..)=>158.,Kind::Switch=>56.,Kind::Swatches(_)=>if value.starts_with('#'){154.}else{131.},
         _=>(ui.painter().layout_no_wrap(value.clone(),medium(15.),FG).size().x+52.).clamp(if a<530.{101.}else{145.},(a*0.43).max(124.))
     };
-    let title_font=medium(if wide{17.}else{16.});
+    let title_font=medium(if wide{14.}else{13.5});
     let title_w=text_width(ui.painter(),title,title_font.clone());
     // Keep the reset target separate from the ring around the whole editable row.
     let compact=a<500.;
@@ -648,9 +653,9 @@ fn setting_row(ui:&mut Ui,key:Key,data:&Data,enter:bool,divider:bool,wide:bool,c
     let text_color=if invalid{ERROR}else if focus::contrast(){Color32::WHITE}else{DIM};
     let title_color=if focus::contrast(){Color32::WHITE}else{FG};
     let heading=text_size(ui.painter(),title,title_font.clone(),area,128);
-    let description=text_size(ui.painter(),&help,body(14.),area,128);
-    let text_h=heading.y+5.+description.y;
-    let height=(text_h+if stacked{78.}else{27.}).max(if stacked{123.}else if wide{80.}else{73.});
+    let description=text_size(ui.painter(),&help,body(13.),area,128);
+    let text_h=heading.y+3.+description.y;
+    let height=(text_h+if stacked{72.}else{19.}).max(if stacked{106.}else{59.});
     let r=slot(ui,height);
     if divider{separator(ui,r)}
     let mut main=r.shrink(4.);
@@ -687,16 +692,22 @@ fn setting_row(ui:&mut Ui,key:Key,data:&Data,enter:bool,divider:bool,wide:bool,c
             toggle(p,rect(edge-48.,controls-22.,44.,44.),key.on(data))
         }else{
             let r=rect(edge-width,controls-20.,width,40.);
-            button_face(p,r,&resp,Tone::Neutral,11);
             let inset=if matches!(spec.kind,Kind::Swatches(_)){colors::sample(p,r.left_center()+vec2(20.,0.),cur,18.);35.}else{13.};
-            line(p,rect(r.left()+inset,controls-18.,width-inset-29.,36.),&value,medium(if value.starts_with('#'){14.}else{15.}),FG);
-            icon(p,pos2(r.right()-17.,controls),15.,DIM,Icon::Next);
+            let available=width-inset-29.;
+            let font=body(13.);
+            let w=(text_width(p,&value,font.clone())+2.).min(available);
+            let value_x=r.right()-25.-w;
+            let chip=rect(value_x-8.,controls-12.,w+33.,24.);
+            p.rect_filled(chip,5,Color32::from_white_alpha(if resp.hovered(){36}else{22}));
+            p.rect_stroke(chip,5,Stroke::new(1.,HAIRLINE),StrokeKind::Inside);
+            line(p,rect(value_x,controls-12.,w,24.),&value,font,FG);
+            icon(p,pos2(r.right()-12.,controls),12.,FG,Icon::Choice);
         }
         if resp.clicked()||enter{action=Some(if switch{RowAction::Commit(Some((!key.on(data)).to_string()))}else{RowAction::Edit})}
         if !switch&&p.layout_no_wrap(value.clone(),medium(15.),FG).size().x>width-42.{resp.on_hover_text(name);}
     }
     paragraph(p,rect(left,y,area,heading.y+1.),title,title_font,title_color,128);
-    paragraph(p,rect(left,y+heading.y+5.,area,description.y+1.),&help,body(14.),text_color,128);
+    paragraph(p,rect(left,y+heading.y+3.,area,description.y+1.),&help,body(13.),text_color,128);
     if reset&&click(ui,&format!("reset-{}",spec.id),rect(edge+11.,controls-22.,44.,44.),&format!("Reset {} to {}",spec.title.to_lowercase(),key.display(spec.default)),Icon::Retry,false,Tone::Glass){
         action=Some(RowAction::Commit(None))
     }

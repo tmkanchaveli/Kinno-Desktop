@@ -30,6 +30,11 @@ pub const CREDITS: &[Credit] = &[
         url: "https://www.themoviedb.org",
     },
     Credit {
+        title: "TVmaze",
+        detail: "Supplemental episode images for recent releases. Kinno looks up the series by its public IMDb ID. TVmaze data is available under CC BY-SA.",
+        url: "https://www.tvmaze.com/api",
+    },
+    Credit {
         title: "Trakt",
         detail: "Tracking, watched history, progress, lists and comments. Kinno is not affiliated with or endorsed by Trakt.",
         url: "https://trakt.tv",
@@ -68,6 +73,11 @@ pub const CREDITS: &[Credit] = &[
         title: "mpv / libmpv",
         detail: "Windows playback engine. See the local package notices for copyright and licence texts.",
         url: "https://github.com/mpv-player/mpv",
+    },
+    Credit {
+        title: "yt-dlp",
+        detail: "Optional helper for YouTube trailers. Kinno downloads the Windows executable from the yt-dlp project only when you choose Download and play.",
+        url: "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12",
     },
     Credit {
         title: "Haze 1.7.2",

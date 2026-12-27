@@ -11,6 +11,7 @@ mod online;
 mod timing;
 mod tracking;
 mod upcoming;
+mod agent;
 mod party;
 mod menus;
 use eframe::egui::*;
@@ -30,6 +31,9 @@ struct Intent{
     sub:Option<String>,audio:Option<String>,external:Vec<String>,size:u16,height:i32,sub_track:Option<mpv::Track>,audio_track:Option<mpv::Track>,
 }
 pub struct Player{
+    pub(crate) trailer_id:Option<String>,
+    pub(crate) trailer_audio:Option<String>,
+    trailer_refresh:Option<kinno_windows::tasks::Ticket<crate::trailer::Stream>>,
     hold:kinno_windows::hold::Hold,
     pub(crate) guide:guidance::Guide,
     badges:crate::badges::Cache,
@@ -37,6 +41,8 @@ pub struct Player{
     negotiating:Option<kinno_windows::tasks::Ticket<kinno_windows::servers::Prepared>>,
     reporting:Option<kinno_windows::servers::Reporter>,recorder:tracking::Recorder,
     upcoming:Option<(usize,crate::sourcing::Lookup)>,waiting:bool,
+    unattended:u8,watch_prompt:Option<Instant>,
+    alternate_agent:bool,
     successor:Option<crate::connections::successor::Query>,checked_next:bool,
     deck:Option<kinno_windows::shuffle::Deck>,next_ep:Option<usize>,shuffled:bool,
     channel_step:Option<isize>,
@@ -63,7 +69,7 @@ impl Player{
         let intent=Intent{paused:false,muted,start:pos,speed:1.,volume:Pref::Volume.number(d)as f64,audio_delay:0.,delay:tracks.delay,sub:tracks.disabled().then(||"none".into()),audio:None,external:vec![],sub_track:None,audio_track:None,size:Pref::Size.number(d)as u16,height:Pref::Offset.number(d)};
         let time=Instant::now();
         Ok(Self{hold:Default::default(),peer:None,face:Default::default(),chapters:chapters::Timeline::new(d,pos),upcoming:None,waiting:false,successor:None,checked_next:false,deck:None,next_ep:None,shuffled:false,transport:Default::default(),negotiating:None,reporting:None,recorder:tracking::Recorder::new(d.active(),t),channel_step:None,guide:Default::default(),badges:Default::default(),party:Default::default(),online:Default::default(),pool,title:t.clone(),ep:i,slot:d.active_slot,sources,order,index,attempt:0,
-            session:None,snap:Snapshot{position:pos,..Default::default()},intent,tracks,
+            trailer_id:None,trailer_audio:None,trailer_refresh:None,unattended:0,watch_prompt:None,alternate_agent:false,session:None,snap:Snapshot{position:pos,..Default::default()},intent,tracks,
             started:time,last_motion:time,last_input:time,last_write:time,engine_checks:0,opened:false,recovery:selection::Recovery::default(),reopens:0,ended:false,error:None,save_error:None,warning:None,
             menu:None,seek:Seek::default(),hidden:false,fullscreen:false,pip:None,last_pos:u8::MAX,defer_seek:None,loaded_once:false,last_identity:String::new(),last_duration:None,source_seekable:false,request_episode:None,next_dismissed:false,last_sub:None,opacity:100,show_all_tracks:false,embedded_tab:false})
     }
@@ -91,7 +97,7 @@ impl Player{
         let sub=want.sub.clone().unwrap_or_else(||language(Pref::Subtitles));
         let mut external=src.subtitles.clone();external.extend(want.external.clone());
         mpv::Options{
-            network_vod:false,style:kinno_windows::appearance::new_video(d),font_dir:None,
+            network_vod:false,trailer_audio:self.trailer_audio.clone(),style:kinno_windows::appearance::new_video(d),font_dir:None,
             start:want.start,paused:want.paused,muted:want.muted,speed:want.speed,volume:Some(want.volume),audio_delay:want.audio_delay,delay:want.delay,
             decoder:match Pref::Decode.value(d){"2"=>Decoder::Software,"0"=>Decoder::Hardware,_=>Decoder::Automatic},
             audio:want.audio.clone().unwrap_or_else(||language(Pref::Audio)),
@@ -105,12 +111,40 @@ impl Player{
             restore_sub:want.sub_track.clone().or_else(||self.tracks.embedded(false)),
         }
     }
+    // A rejected public trailer can have two expired URLs. Renew them as a
+    // pair within the existing retry budget, without installing a helper.
+    fn retry_open(&mut self,snap:&Snapshot,ctx:&Context,root:&std::path::Path)->bool{
+        if !self.should_retry_agent(snap){return false}
+        self.alternate_agent=true;
+        self.reopen(self.index);
+        self.refresh_trailer(ctx,root);
+        true
+    }
+    fn refresh_trailer(&mut self,ctx:&Context,root:&std::path::Path){
+        if let Some(id)=self.trailer_id.clone(){
+            let root=root.to_owned();
+            self.trailer_refresh=Some(self.pool.submit(ctx,move|_,alive|crate::trailer::resolve(&root,&id,false,alive)));
+        }
+    }
+    fn trailer_ready(&mut self)->bool{
+        if self.trailer_refresh.is_none(){return true}
+        let Some(result)=kinno_windows::tasks::Ticket::take(&mut self.trailer_refresh) else{return false};
+        match result{
+            Ok(stream)=>{
+                self.sources[self.index].uri=stream.video;
+                self.trailer_audio=stream.audio;
+                self.started=Instant::now();
+                true
+            }
+            Err(error)=>{self.failure(error);false}
+        }
+    }
     fn reopen(&mut self,source:usize){
         self.cancel_hold();
         self.session.take();self.negotiating=None;self.reporting=None;
         self.chapters.reopen();
         self.transport.info=None;
-        if source!=self.index{self.transport=Default::default();self.online=Default::default()}else{self.online.reopen()}
+        if source!=self.index{self.alternate_agent=false;self.transport=Default::default();self.online=Default::default()}else{self.online.reopen()}
         self.reopens+=1;self.index=source;self.started=Instant::now();self.last_motion=self.started;
         self.snap=Snapshot{position:self.intent.start,paused:self.intent.paused,muted:self.intent.muted,..Default::default()};
         self.opened=false;self.source_seekable=false;self.error=None;self.ended=false;self.warning=None;self.last_pos=u8::MAX;
@@ -209,6 +243,7 @@ impl Player{
         }
         if self.error.is_some(){return}
         if self.session.is_none(){
+            if !self.trailer_ready(){return}
             let Some(runtime)=runtime else{return};
             let engine=match runtime{Err(e)=>{self.error=Some(e.clone());self.menu=None;focus::request("check-engine");return},Ok(engine)=>engine};
             if !self.face.ready(store,ctx,&self.pool){return}
@@ -227,6 +262,9 @@ impl Player{
             self.started=Instant::now();
             options.network_vod=self.title.kind!="tv"&&self.peer.is_none()&&
                 uri.split_once("://").is_some_and(|(scheme,_)|scheme.eq_ignore_ascii_case("http")||scheme.eq_ignore_ascii_case("https"));
+            if options.network_vod&&self.agent_compatible(){
+                agent::apply(&mut options.headers,self.alternate_agent)
+            }
             match Session::open(ctx,engine,uri,options){
                 Ok(s)=>{self.session=Some(s);self.last_motion=self.started;}
                 Err(e)=>{self.failure(e);return}
@@ -234,7 +272,13 @@ impl Player{
         }
         let session=self.session.as_ref().unwrap();
         let snap=session.snapshot();
-        if let Some(e)=snap.error.clone(){if !self.retry_transport(){self.failure(e)}return}
+        if let Some(e)=snap.error.clone(){
+            if self.retry_open(&snap,ctx,store.root()){return}
+            if self.trailer_id.is_some()&&matches!(snap.http_status,Some(403|428)){
+                self.failure("The trailer service refused playback. Retry or use More options to open it in your browser.".into());
+            }else if !self.retry_transport(){self.failure(e)}
+            return
+        }
         if let Some(warning)=snap.warning.clone(){self.warning=Some(warning)}
         if snap.loaded&&(snap.playing||snap.paused){
             let was_open=self.opened;
@@ -311,10 +355,11 @@ impl Player{
         if let Err(e)=self.save(store,false){self.failed_save(e);return Exit::Stay}
         self.session.take();Exit::Back
     }
+    pub fn is_trailer(&self)->bool{self.title.kind=="trailer"}
     pub fn activity(&self)->kinno_windows::integrations::discord::Snapshot{
         use kinno_windows::integrations::discord::Snapshot as Activity;
         let s=&self.snap;
-        if !s.loaded||self.error.is_some()||self.ended{return Activity::idle()}
+        if self.is_trailer()||!s.loaded||self.error.is_some()||self.ended{return Activity::idle()}
         Activity::player(&self.title,self.ep,s.playing&&!s.paused&&!s.buffering,
             (s.position*1000.)as u64,(s.duration.unwrap_or_default()*1000.)as u64)
     }
@@ -332,6 +377,9 @@ impl Player{
             "hidden":self.hidden,"fullscreen":self.fullscreen,"pip":self.pip.is_some(),"menu":self.menu.map(Menu::id),
             "load_error":self.error.is_some(),"save_error":self.save_error.is_some(),"warning":self.warning.is_some(),"ep":self.ep,"seekable":s.seekable,"established_seek":self.source_seekable,"recovering":self.recovery.pending(),"speed":s.speed});
         result["hold_active"]=self.hold.active().into();
+        result["unattended"]=self.unattended.into();
+        result["watch_prompt"]=self.watch_prompt.is_some().into();
+        result["alternate_agent"]=self.alternate_agent.into();
         result["hold_pending"]=self.hold.pending().into();
         result["transport"]=self.transport.metrics();
         result["engine_checks"]=self.engine_checks.into();result["sub_codec"]=s.sub_codec.clone().into();
@@ -379,6 +427,32 @@ fn playable_sources(mut sources:Vec<Source>,mut order:Vec<usize>)->Result<(Vec<S
         order.retain(|&i|i<sources.len())
     }
     Ok((sources,order))
+}
+
+#[test]
+#[ignore="public studio trailer, private helper and no user profile"]
+fn rejected_public_trailer_renews_both_streams_once(){
+    let root=tempfile::tempdir().unwrap();
+    let alive=std::sync::atomic::AtomicBool::new(true);
+    kinno_windows::updates::trailer_helper(root.path(),true,&alive).unwrap();
+    let store=Store::open(root.path()).unwrap();
+    let ctx=Context::default();
+    let src=Source{uri:"https://stale.invalid/expired-video".into(),provider:"trailer".into(),..Default::default()};
+    let t=Title{id:"example".into(),kind:"trailer".into(),episodes:vec![Episode::default()],..Default::default()};
+    let mut p=Player::new(store.data(),&t,0,vec![src],vec![0],true,kinno_windows::tasks::Pool::start()).unwrap();
+    p.trailer_id=Some("Way9Dexny3w".into());
+    p.trailer_audio=Some("https://stale.invalid/expired-audio".into());
+    let snap=Snapshot{http_status:Some(403),..Default::default()};
+    assert!(p.retry_open(&snap,&ctx,root.path()));
+    let deadline=Instant::now()+Duration::from_secs(30);
+    while !p.trailer_ready(){
+        assert!(p.error.is_none()&&Instant::now()<deadline);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(p.sources[0].uri.contains(".googlevideo.com/"));
+    assert!(p.trailer_audio.as_deref().is_some_and(|s|s.contains(".googlevideo.com/")));
+    assert!(!p.retry_open(&snap,&ctx,root.path()));
+    assert_eq!(p.reopens,1);
 }
 
 #[test]

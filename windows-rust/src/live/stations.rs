@@ -113,8 +113,8 @@ impl Live{
                     if resp.hovered()||resp.has_focus()||grid{p.rect_filled(r,10,if resp.hovered(){HOVER}else{PANEL});}
                     if resp.has_focus(){outline(p,main,10)}
                     let icon_area=rect(r.left()+12.,if grid{r.top()+12.}else{r.top()+14.},50.,50.);
-                    if resp.hovered(){
-                        p.rect_filled(icon_area,8,PANEL);icon(p,icon_area.center(),23.,ACCENT,Icon::Play)
+                    if resp.hovered()||resp.has_focus(){
+                        p.rect_filled(icon_area,8,PANEL);icon(p,icon_area.center(),19.,FG,Icon::Play)
                     }else{art.paint(p,icon_area,&c.logo,&c.name,8)}
                     let x=if grid{r.left()+12.}else{r.left()+75.};let end=if grid{r.right()-12.}else{star.left()-8.};
                     let y=if grid{r.top()+67.}else{r.top()+9.};

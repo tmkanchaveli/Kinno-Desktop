@@ -48,15 +48,16 @@ preferences!{
     Subtitles:Tracks,"preferred_subtitle_language","Subtitle language","For new videos","none","cc captions subtitles primary language foreign",Language(LANG_OFF);
     Audio:Tracks,"preferred_audio_language","Audio language","For new videos","device","sound track original primary language",Language(LANG_AUDIO);
     Next:Playback,"stream_auto_play_next_episode_enabled","Play next episode","When this episode ends","false","automatic autoplay auto play up next binge",Switch;
+    StillWatching:Playback,"kinno_still_watching","Ask if I’m still watching","Stop after three automatic switches unless I continue","true","automatic autoplay sleep inactivity idle",Switch;
     Selection:Sources,"stream_auto_play_mode","Source selection","When you press Play","MANUAL","automatic autoplay auto play stream choice regex",Pick(&[("MANUAL","Ask me"),("FIRST_STREAM","First match"),("REGEX_MATCH","Match a rule")]);
-    Live:Home,"navigation_enabled","Show Live TV","In the top navigation","true","iptv television guide channels tab hide",Switch;
+    Live:Home,"navigation_enabled","Show Live TV","In the main menu","true","iptv television guide channels tab hide",Switch;
     Grid:Home,"channel_view_mode","Channel layout","Live TV opens in this view","list","tv stations gallery grid",Pick(&[("list","List"),("grid","Grid")]);
     Epg:Services,"epg_auto_detect_enabled","Find programme guides","Use XMLTV links supplied by your playlists","true","epg automatic xmltv detect schedules live",Switch;
-    Sports:Home,"kinno_sports_enabled","Show Sports","In the top navigation","true","sport scores games tab hide",Switch;
+    Sports:Home,"kinno_sports_enabled","Show Sports","In the main menu","true","sport scores games tab hide",Switch;
     SubFallback:Tracks,"secondary_preferred_subtitle_language","Second subtitle language","If your first choice is missing","","subtitle fallback secondary language captions",Language(LANG_SECOND);
     AudioFallback:Tracks,"secondary_preferred_audio_language","Second audio language","If your first choice is missing","","audio secondary fallback language",Language(LANG_SECOND);
     RememberDelay:Tracks,"remember_audio_delay_per_device","Remember audio delay","Keep separate timing for each Windows sound output","true","sync device audio lag delay bluetooth speakers headphones",Switch;
-    AutoSync:Tracks,"preferred_subtitle_auto_sync_on_start","Sync captions on start","Match subtitle files to a text track in the video","true","autosync automatic captions subtitles timing alignment",Switch;
+    AutoSync:Tracks,"preferred_subtitle_auto_sync_on_start","Sync captions on start","Match subtitles to a text track or dialogue","true","autosync automatic captions subtitles timing alignment dialogue",Switch;
     FlexibleSync:Tracks,"auto_sync_aggressive_mode","Allow partial matches","Match timing even if some lines are missing","true","aggressive subtitle sync timing autosync captions",Switch;
     SyncTolerance:Tracks,"auto_sync_tolerance_ms","Ignore small timing gaps","Keep original timing within this range","0","auto sync subtitle tolerance delay milliseconds sync captions",Pick(&[("0","Exact"),("100","100 ms"),("200","200 ms"),("300","300 ms"),("400","400 ms"),("500","500 ms")]);
     Forced:Tracks,"subtitle_use_forced_subtitles","Use forced subtitles","For translated scenes without a preferred track","true","cc automatic foreign language captions",Switch;
@@ -105,6 +106,7 @@ preferences!{
     WatchingAction:Home,"click_action","Open from Continue Watching","Upcoming episodes always open Details","STREAM","recent resume details click action upcoming",Pick(&[("STREAM","Play"),("DETAILS","Details")]);
     EpisodeArt:Home,"use_episode_thumbnails_in_cw","Episode artwork","Use episode stills in Continue Watching","true","continue watching thumbnails spoiler images",Switch;
     ShowUnaired:Home,"show_unaired_next_up","Show unaired episodes","Include upcoming episodes in Continue Watching","true","up next continue watching unreleased",Switch;
+    Premieres:Home,"kinno_show_premieres","Show series premieres","Include new series I saved in Continue Watching","true","first episode new releases library upcoming premiere",Switch;
     History:Home,"recent_searches_enabled","Remember searches","Save new searches in this profile","true","search privacy recent history",Switch;
     Deadline:Sources,"stream_auto_play_timeout_seconds","Wait for sources","How long to give earlier providers before choosing a match","3","automatic selection timeout wait providers",Pick(&[("0","First reply"),("1","1 second"),("2","2 seconds"),("3","3 seconds"),("4","4 seconds"),("5","5 seconds"),("6","6 seconds"),("7","7 seconds"),("8","8 seconds"),("9","9 seconds"),("10","10 seconds"),("15","15 seconds"),("20","20 seconds"),("25","25 seconds"),("30","30 seconds"),("2147483647","All replies")]);
     Scope:Sources,"stream_auto_play_source","Automatic sources","Where to look for a match","ALL_SOURCES","scope source selection automatic plugins add-ons",Pick(&[("ALL_SOURCES","All sources"),("INSTALLED_ADDONS_ONLY","Add-ons and servers"),("ENABLED_PLUGINS_ONLY","Plugins")]);
@@ -154,6 +156,8 @@ preferences!{
     Activity:Pc,"discord_activity_enabled","Share activity on Discord","Share titles for every profile on this PC","false","discord rich presence sharing privacy watching status",Switch;
     Volume:Pc,"windows_volume","Player volume","For all profiles","100","audio sound output level loud",Number(0,200,5,"%");
     Remember:Pc,"remember_last_profile","Remember profile","Skip profile choice at startup","false","last user startup default profile",Switch;
+    Tray:Pc,"windows_download_tray","Keep downloads running","When I close Kinno during a download, move it to the system tray","false","background notifications minimize exit windows taskbar",Switch;
+    Updates:Pc,"windows_updates","Check for updates automatically","Look for new Kinno releases on GitHub and ask before installing","true","update upgrade github windows version",Switch;
     Scale:Pc,"windows_zoom","Interface size","Scale text and controls on this PC","100","accessibility zoom text size display font dpi",Pick(&[("100","100%"),("110","110%"),("125","125%"),("150","150%")]);
     Motion:Pc,"windows_no_motion","Reduce motion","Stop transitions and smooth scrolling on this PC","false","accessibility animations movement",Switch;
     Contrast:Pc,"windows_contrast","High contrast","Increase text and focus contrast on this PC","false","accessibility high contrast visibility",Switch;
@@ -231,6 +235,11 @@ impl Key{
             self.validate(setting)?;
             crate::integrations::comments::set_enabled(data.active_mut(),setting=="true")?;
         }
+        // Resetting the master switch on a configured catalog is an explicit
+        // opt-out, including the people lookup for otherwise untouched profiles.
+        let value=if self==Tmdb&&value.is_none()&&crate::tmdb::configured(data){
+            Some(self.spec().default)
+        }else{value};
         let target=if self.device(){&mut data.device}else{&mut data.active_mut().settings};
         let id=self.spec().id;
         if let Some(v)=value{self.validate(v)?;target.insert(id.into(),v.into());}else{target.remove(id);}
@@ -294,13 +303,14 @@ impl Key{
             HoldRate=>HoldSpeed.on(d),
             ChapterTitle=>Chapters.on(d),AutoSkip=>Skip.on(d),
             NextFallback=>Next.on(d)&&SameGroup.on(d)&&Selection.value(d)=="MANUAL",
+            StillWatching=>Next.on(d),
             ReuseGroup=>SameGroup.on(d),
             NextPercent=>NextThreshold.value(d)=="PERCENTAGE",NextMinutes=>NextThreshold.value(d)=="MINUTES_BEFORE_END",
             SubFallback|OnlyPreferred=>!matches!(Subtitles.value(d),"none"|"forced"),
             AudioFallback=>Audio.value(d)!="default",
             EpisodeArt=>Watching.on(d)&&WatchingStyle.value(d)!="Poster",
             Blur=>EpisodeArt.available(d)&&EpisodeArt.on(d),
-            WatchingAction|ShowUnaired|WatchingStyle|WatchingSort|Furthest=>Watching.on(d),
+            WatchingAction|ShowUnaired|WatchingStyle|WatchingSort|Furthest|Premieres=>Watching.on(d),
             _=>true,
         }
     }

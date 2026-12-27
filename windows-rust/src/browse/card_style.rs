@@ -3,6 +3,29 @@ use super::*;
 use kinno_windows::{customization::Artwork, home_preferences};
 use std::time::Duration;
 
+pub(super) fn rank(p: &Painter, art: Rect, number: usize, space: f32, active: bool) {
+    let color = if focus::contrast() {
+        if active { Color32::YELLOW } else { Color32::WHITE }
+    } else if active { ACCENT } else { rgb(0xe1e2e4) };
+    let gap = (art.width() * 0.05).min(10.);
+    let size = (art.height() * 0.64).min((space - gap) / if number == 10 { 1.18 } else { 0.67 });
+    let text = p.layout_no_wrap(number.to_string(), bold(size), color);
+    let baseline = pos2(art.left() - gap, art.bottom() - art.height() * 0.07);
+    let origin = baseline - text.mesh_bounds.right_bottom().to_vec2();
+    p.galley(origin, text, color);
+}
+
+pub(super) fn type_badge(p: &Painter, r: Rect, radius: u8, label: &str) {
+    let font = medium(11.5);
+    let inset = (radius as f32 * 0.32).max(7.);
+    let width = (text_width(p, label, font.clone()) + 14.).min(r.width() - 2. * inset);
+    if width < 34. || r.height() < 58. { return }
+    let badge = rect(r.right() - width - inset, r.top() + inset, width, 21.);
+    p.rect_filled(badge, 5, Color32::from_black_alpha(202));
+    if focus::contrast() { p.rect_stroke(badge, 5, Stroke::new(1., FG), StrokeKind::Inside); }
+    line(p, badge.shrink2(vec2(6., 0.)), label, font, Color32::WHITE);
+}
+
 fn width_factor(style: CardStyle) -> f32 {
     style.width.clamp(90, 190) as f32 / 126.
 }
@@ -25,7 +48,7 @@ pub(super) fn rail_size(b: Bounds, mut style: CardStyle, watching_poster: bool) 
     let base = if style.landscape {
         (b.inner() * 0.24).clamp(209., 302.)
     } else {
-        (b.inner() * 0.16).clamp(134., 202.)
+        (b.inner() * 0.12).clamp(140., 148.)
     };
     let width = (base * width_factor(style)).min((b.inner() - 8.).max(96.));
     vec2(width, height(width, style))

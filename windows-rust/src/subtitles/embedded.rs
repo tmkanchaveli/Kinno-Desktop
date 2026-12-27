@@ -1,6 +1,6 @@
 //! Read only the container index, track descriptions and timing tables.
 //! Never demux audio/video or seek the playing instance. Incomplete indexes,
-//! transformed timestamps and unsupported containers fall back to manual sync.
+//! transformed timestamps and unsupported containers provide no text reference.
 use super::{Cue, ranges::Reader, valid};
 use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
 

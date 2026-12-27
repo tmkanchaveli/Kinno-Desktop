@@ -15,7 +15,7 @@ enum Section {
     People(Directory),
 }
 #[derive(Default)]
-pub(super) struct About {
+pub(crate) struct About {
     section: Section,
     query: String,
     catalog: Option<Catalog>,
@@ -70,12 +70,12 @@ impl About {
         self.link = Some((id.to_string(), url.to_string()));
         focus::request("cancel-link");
     }
-    fn main(&mut self, ui: &mut Ui, engine: &str, brand: &Brand, pool: &Pool) {
+    fn main(&mut self, ui: &mut Ui, engine: &str, brand: &Brand, pool: &Pool, update:&mut crate::upgrade::Update) {
         let r = slot(ui, 76.);
         brand.paint(ui.painter(), rect(r.left() + 7., r.top() + 12., 46., 50.));
         let x = r.left() + 68.;
         let title = rect(x, r.top() + 7., r.width() - 70., 31.);
-        line(ui.painter(), title, "Kinno 2.0", bold(23.), FG);
+        line(ui.painter(), title, concat!("Kinno ",env!("CARGO_PKG_VERSION")), bold(23.), FG);
         line(
             ui.painter(),
             title.translate(vec2(0., 27.)),
@@ -83,7 +83,21 @@ impl About {
             body(15.),
             DIM,
         );
-        describe(ui, r, "Kinno 2.0, Windows, x64", false);
+        describe(ui, r, concat!("Kinno ",env!("CARGO_PKG_VERSION"),", Windows, x64"), false);
+        if let Some(details) = crate::windows_shell::report() {
+            caption(ui, "Last unexpected exit");
+            note(ui, &details, FG);
+            note(ui, "Saved on this PC only. No viewing history or account details.", DIM);
+            let area = slot(ui, 54.);
+            if text_button(ui, "dismiss-crash", rect(area.left(),area.top(),168.,42.), "Dismiss report", Tone::Neutral) {
+                if crate::windows_shell::dismiss() {
+                    focus::request("about-privacy");
+                } else {
+                    self.error = "Couldn't remove the report. Check access to Kinno's data folder.".into()
+                }
+            }
+        }
+        update.show(ui,pool);
         let r = slot(ui, 66.);
         if row(
             ui,
@@ -135,7 +149,6 @@ impl About {
         }
         ui.add_space(12.);
         note(ui, engine, DIM);
-        note(ui, "Updates are installed manually.", DIM);
         note(ui, kinno_windows::tmdb::NOTICE, DIM);
     }
     fn licenses(&mut self, ui: &mut Ui) {
@@ -190,7 +203,7 @@ impl About {
             note(ui, "No matching notices. Try a name or license type.", DIM)
         }
     }
-    pub fn show(&mut self, ui: &mut Ui, engine: Option<&str>, brand: &Brand, pool: &Pool) -> Act {
+    pub fn show(&mut self, ui: &mut Ui, engine: Option<&str>, brand: &Brand, pool: &Pool, update:&mut crate::upgrade::Update) -> Act {
         if let Some(result) = Ticket::take(&mut self.loading) {
             match result {
                 Ok(c) => {
@@ -312,6 +325,7 @@ impl About {
                     engine.unwrap_or("Checking the playback engine…"),
                     brand,
                     pool,
+                    update,
                 ),
                 Section::Licenses => self.licenses(ui),
                 Section::Credits => {

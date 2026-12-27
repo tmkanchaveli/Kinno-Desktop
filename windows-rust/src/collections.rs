@@ -4,12 +4,82 @@ use eframe::egui::*;
 use kinno_windows::{focus,model::*,net,sets::{self,id,title,folders,sources,text},storage::{Result,Store},theme::*};
 use serde_json::Value as V;
 use crate::{art::Art,browse,nav::{Act,Page},widgets::*};
+
+fn folder_items(ctx:&Context,d:&Data,keys:&[String],selected:Option<&str>)->(usize,Vec<String>){
+    browse::catalog::membership(ctx,d,selected.and_then(|k|browse::find(d,k)),keys.iter().filter_map(|k|browse::find(d,k)))
+}
+
+fn toggle_item(ctx:&Context,d:&mut Data,name:&str,key:Option<&str>,create:bool)->Result<()>{
+    if !create&&let Some(k)=key&&let Some(keys)=d.active().folders.get(name){
+        let (_,matches)=folder_items(ctx,d,keys,Some(k));
+        if !matches.is_empty(){
+            // An explicit uncheck changes only this local folder. Each saved
+            // title and all of its progress remain available in the Library.
+            if let Some(ids)=d.active_mut().folders.get_mut(name){ids.retain(|v|!matches.contains(v))}
+            return Ok(())
+        }
+    }
+    sets::local(d.active_mut(),name,key,create)
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn removing_one_visible_work_only_changes_that_folder() {
+        let ctx = Context::default();
+        let mut d = Data::default();
+        let p = d.active_mut();
+        for (kind,id) in [("series","tt123"), ("series","tmdb:4"), ("movie","tt123"), ("series","tt456")] {
+            let mut title = Title { kind:kind.into(), id:id.into(), name:"Same".into(), ..Default::default() };
+            if id=="tmdb:4" { title.external_ids.push("tt123".into()) }
+            p.saved.insert(title.key());
+            p.titles.push(title);
+        }
+        let keys = p.titles.iter().map(Title::key).collect::<Vec<_>>();
+        p.folders.insert("Edit".into(),keys.clone());
+        p.folders.insert("Other".into(),keys.clone());
+        let mut expected = d.clone();
+        expected.active_mut().folders.insert("Edit".into(),keys[2..].to_vec());
+        for selected in &keys[..2] {
+            let mut copy = d.clone();
+            assert_eq!(folder_items(&ctx,&copy,&keys,Some(selected)),(3,keys[..2].to_vec()));
+            toggle_item(&ctx,&mut copy,"Edit",Some(selected),false).unwrap();
+            assert!(copy==expected);
+        }
+    }
+
+    #[test]
+    fn conflicting_links_do_not_remove_other_members() {
+        let ctx = Context::default();
+        let mut d = Data::default();
+        let p = d.active_mut();
+        for id in ["tt123","tmdb:4","tmdb:5"] {
+            let mut t = Title {kind:"series".into(),id:id.into(),..Default::default()};
+            if id!="tt123" { t.external_ids.push("tt123".into()) }
+            p.titles.push(t);
+        }
+        let keys = p.titles.iter().map(Title::key).collect::<Vec<_>>();
+        p.folders.insert("Edit".into(),keys.clone());
+        assert_eq!(folder_items(&ctx,&d,&keys,None).0,3);
+        toggle_item(&ctx,&mut d,"Edit",Some(&keys[0]),false).unwrap();
+        assert_eq!(d.active().folders["Edit"],keys[1..]);
+    }
+}
 mod artwork;
 mod editor;
 mod trakt;
 mod viewer;
 pub use viewer::home;
 pub(crate) use artwork::folder_preview;
+
+// Covers share the same bounded textures as media cards, never the
+// full-size copy and ambient background reserved for a hero.
+fn paint_cover(p:&Painter,art:&mut Art,area:Rect,key:&str,name:&str,radius:u8){
+    if key.is_empty(){Art::placeholder(p,area,name,radius)}
+    else{art.paint(p,area,&format!("card:{key}"),name,radius)}
+}
 
 #[derive(Default)]
 pub struct Collections{
@@ -66,7 +136,7 @@ fn entry(ui:&mut Ui,art:&mut Art,i:usize,item:Entry<'_>)->(bool,bool){
         if resp.has_focus(){outline(p,main,12)}
         let thumb=rect(main.left()+10.,main.top()+13.,54.,48.);
         if item.art.is_empty(){face(p,thumb.shrink(4.),item.catalog)}
-        else{art.paint(p,thumb,&item.art,item.name,8)}
+        else{paint_cover(p,art,thumb,&item.art,item.name,8)}
         let x=thumb.right()+15.;let w=main.right()-x-37.;
         line(p,rect(x,main.top()+11.,w,28.),item.name,medium(17.),if on{FOCUS}else{FG});
         line(p,rect(x,main.top()+38.,w,25.),&item.detail,body(14.),DIM);
@@ -115,7 +185,8 @@ impl Collections{
         }
         for(i,(name,ids))in p.folders.iter().enumerate(){
             let img=ids.iter().find_map(|k|browse::find(d,k)).map(|t|if !t.art.is_empty(){t.art.clone()}else{t.poster.clone()}).unwrap_or_default();
-            let (open,edit)=entry(ui,art,i,Entry{name,detail:count(ids.len(),"title"),art:img,catalog:false,selected:self.add.as_ref().map(|k|ids.contains(k))});
+            let (total,matches)=folder_items(ui.ctx(),d,ids,self.add.as_deref());
+            let (open,edit)=entry(ui,art,i,Entry{name,detail:count(total,"title"),art:img,catalog:false,selected:self.add.as_ref().map(|_|!matches.is_empty())});
             if open{
                 if self.add.is_some(){*change=Change::Toggle(name.clone())}else{*action=Act::Go(Page::Folder(name.clone()))}
             }
@@ -137,20 +208,20 @@ impl Collections{
             let mut img=art_url(v,"backdropImageUrl");
             if img.is_empty()&&let Some(f)=folders(v).first(){img=first_art(d,f)}
             let mut detail=count(folders(v).len(),"folder");
-            if v["pinToTop"]==true{detail.push_str("  ·  Pinned")}
+            if sets::on_home(id(v))&&v["pinToTop"]==true{detail.push_str("  ·  Pinned")}
             if p.shelves.iter().any(|s|s.id==sets::key(v)&&s.hidden){detail.push_str("  ·  Hidden")}
             let (open,edit)=entry(ui,art,i,Entry{name:title(v),detail,art:img,catalog:true,selected:None});
             if open{*action=Act::Go(Page::Collection(id(v).into(),String::new()))}
             if edit{*change=Change::EditSet(i)}
         }
     }
-    fn change(&mut self,store:&mut Store,change:Change)->Result<Act>{
+    fn change(&mut self,ctx:&Context,store:&mut Store,change:Change)->Result<Act>{
         match change{
             Change::Idle=>return Ok(Act::Idle),
             Change::NewLocal|Change::Toggle(_)=>{
                 let create=matches!(change,Change::NewLocal);
                 let name=if let Change::Toggle(n)=change{n}else{self.input.clone()};
-                store.edit(|d|sets::local(d.active_mut(),&name,self.add.as_deref(),create))?;
+                store.edit(|d|toggle_item(ctx,d,&name,self.add.as_deref(),create))?;
                 self.input.clear();
                 if self.add.is_some(){return Ok(Act::Back)}
                 self.message.clear();return Ok(Act::Go(Page::Folder(name.trim().into())))
@@ -218,7 +289,7 @@ impl Collections{
                 }
             });
         }
-        match self.change(store,change){Ok(Act::Idle)=>action,Ok(act)=>act,Err(e)=>{self.message=e;Act::Idle}}
+        match self.change(ui.ctx(),store,change){Ok(Act::Idle)=>action,Ok(act)=>act,Err(e)=>{self.message=e;Act::Idle}}
     }
 }
 
@@ -236,9 +307,11 @@ impl Collections{
         let mut choose=None;let mut action=Act::Idle;
         vertical(ui,"pick-titles",area,|ui|{
             if !self.message.is_empty(){note(ui,&self.message,ERROR)}
-            caption(ui,&format!("{} in {}   ·   Saved as you go",count(keys.len(),"title"),name));
+            let (total,_)=folder_items(ui.ctx(),d,keys,None);
+            caption(ui,&format!("{} in {}   ·   Saved as you go",count(total,"title"),name));
             let q=self.pick_filter.to_lowercase();
             let list=p.titles.iter().filter(|t|q.is_empty()||t.name.to_lowercase().contains(&q)).collect::<Vec<_>>();
+            let list=browse::catalog::distinct(ui.ctx(),d,list,browse::catalog::Keep::Member(keys));
             if list.is_empty(){
                 note(ui,"Open a title or search your catalogs first. Then choose the folder icon on its details page.",DIM);
                 let r=slot(ui,58.);
@@ -262,7 +335,7 @@ impl Collections{
                 if text_button(ui,"pick-next",rect(r.left(),r.top(),152.,46.),"More titles",Tone::Neutral){self.pick_page+=1;focus::request("pick-prev")}
             }
         });
-        if let Some(key)=choose{self.message=store.edit(|d|sets::local(d.active_mut(),name,Some(&key),false)).err().unwrap_or_default()}
+        if let Some(key)=choose{self.message=store.edit(|d|toggle_item(ui.ctx(),d,name,Some(&key),false)).err().unwrap_or_default()}
         action
     }
 }

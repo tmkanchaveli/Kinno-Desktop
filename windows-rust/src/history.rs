@@ -41,24 +41,25 @@ pub fn interrupted(ui:&mut Ui,d:&Data,art:&mut Art)->Act{
     });act
 }
 #[derive(Default)]
-pub struct History{filter:String,mode:usize,page:usize,remove:bool,refresh:Option<Ticket<refresh::Reply>>,notice:String,error:String}
+pub struct History{filter:String,mode:usize,page:usize,remove:bool,refresh:Option<Ticket<refresh::Reply>>,phase:Option<kinno_windows::integrations::SyncProgress>,notice:String,error:String}
 impl History{
-    pub fn suspend(&mut self){self.refresh=None;self.error.clear();self.notice.clear()}
+    pub fn suspend(&mut self){self.refresh=None;self.phase=None;self.error.clear();self.notice.clear()}
     pub fn back(&mut self)->bool{
-        if self.refresh.take().is_some(){self.notice="Refresh canceled.".into();focus::request("history-refresh");return true}
+        if self.refresh.take().is_some(){self.phase=None;self.notice="Refresh canceled.".into();focus::request("history-refresh");return true}
         if self.remove{self.remove=false;focus::request("forget-item");return true}
         false
     }
     pub fn open_item(&mut self){self.remove=false}
     pub fn show(&mut self,ui:&mut Ui,store:&mut Store,art:&mut Art,pool:&Pool)->Act{
         if let Some(answer)=Ticket::take(&mut self.refresh){
+            self.phase=None;
             self.notice.clear();self.error.clear();
             // A valid credential rotation can accompany a later read error.
             match answer.and_then(|reply|store.edit(|d|Ok(reply.apply_summary(d.active_mut()))).and_then(|v|v)){
                 Ok((n,skipped))=>{
                     self.page=0;
                     self.notice=match n{
-                        _ if skipped>0=>format!("Updated {n} {}. Skipped {skipped} {} with conflicting IDs.",if n==1{"video"}else{"videos"},if skipped==1{"title"}else{"titles"}),
+                        _ if skipped>0=>format!("Updated {n} {}. Couldn’t match {skipped} {}. Refresh details and try again.",if n==1{"video"}else{"videos"},if skipped==1{"title"}else{"titles"}),
                         0=>"Viewing progress is up to date.".into(),
                         1=>"Updated progress for one video.".into(),
                         n=>format!("Updated progress for {n} videos.")
@@ -72,11 +73,17 @@ impl History{
         let b=Bounds::get(ui);let p=d.active();let mut result=Act::Idle;
         if head(ui,"History",None){return Act::Back}
         let can_read=p.tracking.effective_progress().is_some()||p.replica.enabled&&p.account.is_some();
+        if !can_read&&focus::waiting_for("history-refresh"){focus::request("history-sync")}
         let small=can_read&&b.inner()<494.;
         let sync=if small{46.}else{105.};
         if can_read{
             let provider=p.tracking.effective_progress().map_or("Kinno",|p|p.label());
             let busy=self.refresh.is_some();
+            if let Some(phase)=&self.phase{
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+                let label=phase.label();
+                if !label.is_empty(){self.notice=label}
+            }
             let (label,symbol)=if busy{("Cancel",Icon::Close)}else{("Refresh",Icon::Retry)};
             let full=b.inner()>=622.;
             let action=if busy{"Cancel refresh".into()}else{format!("Refresh from {provider}")};
@@ -90,6 +97,7 @@ impl History{
                 match refresh::Job::new(p){
                     Ok(job)=>{
                         self.notice=format!("Reading viewing progress from {provider}…");
+                        self.phase=job.progress();
                         self.refresh=Some(pool.submit(ui.ctx(),move|agent,alive|job.run(agent,alive)));
                         focus::request("history-refresh")
                     }
@@ -110,6 +118,8 @@ impl History{
         }
         let mut rows=Vec::new();
         let search=self.filter.to_lowercase();
+        // Leave each hidden entry reachable for the user's explicit unhide action.
+        let older=if self.mode==3{Default::default()}else{crate::browse::catalog::older_videos(p,false)};
         for t in &p.titles{
             let hidden=p.hidden.contains(&t.id);
             if self.mode==3&&!hidden{continue}
@@ -117,6 +127,7 @@ impl History{
             for (n,e) in t.episodes.iter().enumerate(){
                 if !title_match&&!e.label().to_lowercase().contains(&search){continue}
                 let Some(v)=p.progress.get(&t.episode_key(e))else{continue};
+                if older.contains(&(t.kind.as_str(),t.id.as_str(),e.id.as_str())){continue}
                 if !v.completed&&v.position_ms==0||self.mode==1&&v.completed||self.mode==2&&!v.completed{continue}
                 rows.push((t,n,e,v))
             }

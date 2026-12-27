@@ -21,19 +21,18 @@ fn host(c:&Connection)->String{
 }
 fn logo(ui:&Ui,brand:&Brand,mat:Rect,provider:&str){
     if matches!(provider,"jellyfin"|"emby"){brand.paint_key(ui.painter(),mat,provider)}
-    else{icon(ui.painter(),mat.center(),31.,DIM,Icon::Grid)}
+    else{icon(ui.painter(),mat.center(),28.,DIM,Icon::Servers)}
 }
 fn provider_choice(ui:&mut Ui,brand:&Brand,provider:&str,name:&str,hint:&str)->bool{
     let r=slot(ui,88.).shrink2(vec2(0.,4.));
     let resp=hit(ui,&format!("add-{provider}"),r,&format!("Connect {name}, {hint}"),None);
-    let p=ui.painter();let mat=press(r.shrink(2.),&resp);
-    finish(p,mat,13,rgb(0x20262f),rgb(0x161c24),rgb(0x343b47));
-    hover(p,mat,13,&resp);
-    if resp.has_focus(){outline(p,r,15)}
+    let p=ui.painter();let mat=r.shrink(2.);
+    button_face(p,mat,&resp,Tone::Neutral,9);
+    if resp.has_focus(){outline(p,r,11)}
     logo(ui,brand,Rect::from_center_size(mat.left_center()+vec2(39.,0.),Vec2::splat(39.)),provider);
-    line(p,rect(mat.left()+79.,mat.center().y-27.,mat.width()-142.,30.),name,bold(18.),FG);
+    line(p,rect(mat.left()+79.,mat.center().y-27.,mat.width()-142.,30.),name,medium(15.),FG);
     line(p,rect(mat.left()+79.,mat.center().y+2.,mat.width()-142.,24.),hint,body(14.),DIM);
-    icon(p,mat.right_center()-vec2(29.,0.),22.,ACCENT,Icon::Plus);
+    icon(p,mat.right_center()-vec2(29.,0.),18.,FG,Icon::Plus);
     resp.clicked()
 }
 fn summary(ui:&mut Ui,brand:&Brand,c:&Connection,index:Option<usize>)->bool{
@@ -52,7 +51,7 @@ fn summary(ui:&mut Ui,brand:&Brand,c:&Connection,index:Option<usize>)->bool{
     logo(ui,brand,rect(r.left()+11.,r.center().y-21.,42.,42.),&c.provider_id);
     let x=r.left()+70.;let w=r.right()-x-if index.is_some(){43.}else{5.};
     let mat=rect(x,r.center().y-if wide{27.}else{38.},w,29.);
-    line(p,rect(x,mat.top(),w-if wide{171.}else{0.},mat.height()),&c.name,bold(18.),FG);
+    line(p,rect(x,mat.top(),w-if wide{171.}else{0.},mat.height()),&c.name,medium(15.),FG);
     line(p,mat.translate(vec2(0.,25.)),&sub,body(14.),DIM);
     let status_area=if wide{rect(mat.right()-160.,mat.top(),158.,28.)}else{mat.translate(vec2(0.,48.))};
     line(p,status_area,&status,medium(14.),if c.enabled&&c.usable(){ACCENT}else{DIM});

@@ -17,6 +17,9 @@ pub(super) struct Watching {
     attempted: BTreeSet<String>,
     pending: Option<Ticket<Title>>,
     successor: Option<super::successor::Query>,
+    premiere: Option<Ticket<(String, String)>>,
+    last_air_check: Option<Instant>,
+    first_idle: Option<Instant>,
     idle: Option<(Instant, &'static str, usize)>,
 }
 
@@ -51,6 +54,18 @@ fn fill(t: &mut Title, source: &Title) {
     if t.poster.is_empty() {
         t.poster.clone_from(&source.poster);
     }
+}
+
+fn missing_date(d: &Data, t: &Title) -> bool {
+    t.kind == "series"
+        && t.server.is_none()
+        && !d.active().hidden.contains(&t.id)
+        && api::release_time(&t.released).is_none()
+        && (t.episodes.is_empty()
+            || t.episodes.iter().any(|e| {
+                e.season == 1 && e.number == 1 && api::release_time(&e.released).is_none()
+            }))
+        && crate::browse::unstarted(d, t)
 }
 
 fn cards<'a>(d: &'a Data, page: &Page) -> impl Iterator<Item = &'a Title> {
@@ -97,7 +112,35 @@ impl Watching {
         if !self.bind(d, page) {
             return Ok(());
         }
+        if self
+            .last_air_check
+            .is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
+        {
+            store.refresh_air_dates(kinno_windows::model::now());
+            self.last_air_check = Some(Instant::now());
+        }
         super::successor::Query::poll(&mut self.successor, store)?;
+        if let Some(Ok((id, date))) = Ticket::take(&mut self.premiere)
+            && api::release_time(&date).is_some()
+            && store
+                .data()
+                .active()
+                .titles
+                .iter()
+                .any(|t| t.id == id && missing_date(store.data(), t))
+        {
+            store.edit(|d| {
+                if let Some(t) = d
+                    .active_mut()
+                    .titles
+                    .iter_mut()
+                    .find(|t| t.kind == "series" && t.id == id)
+                {
+                    t.released = date;
+                }
+                Ok(())
+            })?;
+        }
         let d = store.data();
         if let Some(Ok(reply)) = Ticket::take(&mut self.pending)
             && (!missing_name(&reply) || !missing_image(&reply))
@@ -119,7 +162,9 @@ impl Watching {
         let count = d.active().progress.len();
         // A snapshot can arrive after Home opens. Avoid re-sorting a large
         // history on each animation frame or retrying a failed ID in a loop.
-        if self.pending.is_some() || self.successor.is_some()
+        if self.pending.is_some()
+            || self.successor.is_some()
+            || self.premiere.is_some()
             || self.idle.is_some_and(|(at, route, n)| {
                 route == page.label() && n == count && at.elapsed() < Duration::from_secs(3)
             })
@@ -191,6 +236,63 @@ impl Watching {
                 Ok(card)
             }));
             return Ok(());
+        }
+        // Let requests for active viewing finish first. Limit saved-series
+        // lookups, including failures, and never replace a title or episode.
+        let delay = Duration::from_secs(5)
+            .saturating_sub(self.first_idle.get_or_insert_with(Instant::now).elapsed());
+        if !delay.is_zero() {
+            ctx.request_repaint_after(delay);
+        } else if Key::Premieres.on(d)
+            && self
+                .attempted
+                .iter()
+                .filter(|k| k.starts_with("debut:"))
+                .count()
+                < 50
+        {
+            for t in d.active().titles.iter().filter(|t| missing_date(d, t)) {
+                let key = format!("debut:{}", t.key());
+                if self.attempted.contains(&key) {
+                    continue;
+                }
+                let client = if Key::TmdbDetails.on(d) && tmdb::eligible(d, t) {
+                    tmdb::Client::from_data(d).ok()
+                } else {
+                    None
+                };
+                let addon = api::metadata_routes(d, t).into_iter().next();
+                if client.is_none() && addon.is_none() {
+                    continue;
+                }
+                self.attempted.insert(key);
+                let id = t.id.clone();
+                self.premiere = Some(pool.submit(ctx, move |agent, alive| {
+                    if let Some(client) = client
+                        && let Ok(date) = client.first_air(agent, &id)
+                        && api::release_time(&date).is_some()
+                    {
+                        return Ok((id, date));
+                    }
+                    tasks::check(alive)?;
+                    let Some((addon, lookup)) = addon else {
+                        return Ok((id, String::new()));
+                    };
+                    let meta = api::metadata_at(agent, &addon, "series", &lookup, &id)?;
+                    let date = meta
+                        .episodes
+                        .into_iter()
+                        .find(|e| {
+                            e.season == 1
+                                && e.number == 1
+                                && api::release_time(&e.released).is_some()
+                        })
+                        .map(|e| e.released)
+                        .unwrap_or(meta.released);
+                    Ok((id, date))
+                }));
+                return Ok(());
+            }
         }
         self.idle = Some((Instant::now(), page.label(), count));
         Ok(())

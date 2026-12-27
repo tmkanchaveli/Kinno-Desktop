@@ -95,6 +95,9 @@ impl Start{
 }
 
 
+pub fn installed(root:&Path)->bool{
+    std::env::current_exe().is_ok_and(|exe|layout::matches_default(&exe,root))
+}
 pub fn external(raw:&str)->Result<url::Url>{
     const BAD:&str="This link needs a valid HTTPS address.";
     let u=url::Url::parse(raw).map_err(|_|BAD)?;

@@ -23,6 +23,8 @@ pub enum Action {
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Change {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) trakt: Option<trakt::Mapping>,
     pub(super) ids: Value,
     pub(super) movie: bool,
     pub(super) episode: Option<(u32, u32)>,
@@ -252,6 +254,11 @@ impl Tracking {
             String::new()
         };
         let change = Change {
+            trakt: if p == Trakt && coordinate.is_some() {
+                Some(trakt::mapping(title, episode.ok_or(UNKNOWN)?)?)
+            } else {
+                None
+            },
             title: actions::safe(&title.name, &account.login),
             list_name,
             grant: grant.map(str::to_owned),
@@ -471,6 +478,12 @@ fn duplicate_watch(v: &Value) -> bool {
 
 impl Client<'_> {
     pub fn write(&mut self, c: &Change) -> Result<()> {
+        let mapped = if self.provider == Trakt {
+            trakt::outgoing(self, c)?
+        } else {
+            None
+        };
+        let c = mapped.as_ref().unwrap_or(c);
         if matches!(c.action, Action::Rating { .. }) {
             return personal::send(self, c);
         }

@@ -149,7 +149,18 @@ impl Details {
                 },
             )
         });
-        ordered.sort_by_key(|(order, _)| *order);
+        // The new desktop layout has separate, immediately browsable rows.
+        // Preserve imported ordering and group IDs, including dormant tabs.
+        if desktop {
+            let order = [
+                Section::Actions, Section::Overview, Section::Episodes, Section::Cast,
+                Section::Trailers, Section::Comments, Section::Collection,
+                Section::MoreLikeThis, Section::Details, Section::Production,
+            ];
+            ordered.sort_by_key(|(_, row)| order.iter().position(|s| *s == row.section));
+        } else {
+            ordered.sort_by_key(|(order, _)| *order);
+        }
         let mut counts = [0; 4];
         let rows = ordered
             .into_iter()
@@ -165,7 +176,7 @@ impl Details {
             .collect();
         Self {
             background,
-            tabs: v["tvStyleLayout"].as_bool().unwrap_or(desktop),
+            tabs: v["tvStyleLayout"].as_bool().unwrap_or(false),
             episodes,
             blur: v["blur_unwatched_episodes"].as_bool().unwrap_or(false),
             overall: v["show_overall_ratings"].as_bool().unwrap_or(true),
@@ -234,7 +245,7 @@ fn write_rows(obj: &mut Object, rows: &[Row], reset: bool) -> Result<()> {
 pub(super) fn edit(p: &Profile, obj: &mut Object, change: Change) -> Result<()> {
     let reset = change == Change::ResetDetails;
     if fresh(p) || reset {
-        obj.insert("tvStyleLayout".into(), true.into());
+        obj.insert("tvStyleLayout".into(), false.into());
         write_rows(obj, &Details::default().rows, true)?;
     }
     match change {

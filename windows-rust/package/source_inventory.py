@@ -86,7 +86,7 @@ def graph(checkpoint, edges):
     rows = set(subprocess.check_output(command, encoding='utf8').splitlines())
     packages = {}
     for row in sorted(rows):
-        if row.startswith('kinno-windows v0.0.0 '):
+        if row.startswith('kinno-windows v'):
             continue
         m = re.fullmatch(r'([\w-]+) v([\w.+-]+)( \(proc-macro\))?\|([^|]+)\|([^|]*)', row)
         require(m, 'Review unexpected Cargo entry')

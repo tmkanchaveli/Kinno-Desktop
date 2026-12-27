@@ -38,13 +38,18 @@ fn fresh_desktop_and_imported_payload_have_distinct_defaults() {
     let mut d = Data::default();
     let details = Details::read(d.active());
     assert_eq!(details, Details::default());
-    assert!(details.tabs && details.overall && !details.blur);
+    assert!(!details.tabs && details.overall && !details.blur);
     assert_eq!(
         details.rows.iter().map(|r| r.section).collect::<Vec<_>>(),
-        Section::ALL
+        [Section::Actions, Section::Overview, Section::Episodes, Section::Cast,
+         Section::Trailers, Section::Comments, Section::Collection,
+         Section::MoreLikeThis, Section::Details, Section::Production]
     );
+    set(&mut d, Change::Tabs(true));
+    let tabbed = Details::read(d.active());
     for id in [Section::Episodes, Section::Cast, Section::Trailers] {
-        assert_eq!(details.group(id), Some(1))
+        assert_eq!(details.group(id), None);
+        assert_eq!(tabbed.group(id), Some(1))
     }
     assert_eq!(Style::read(d.active()), Style::default());
     assert_eq!(Depth::read(d.active()), Depth::default());
@@ -391,6 +396,7 @@ fn approved_copy_protected_commit_locked_failure_reopen_and_retry() {
             apply(d, Change::Width(140))?;
             apply(d, Change::Language("it".into()))?;
             apply(d, Change::ResetDetails)?;
+            apply(d, Change::Tabs(true))?;
             apply(d, Change::Group(Section::Cast, Some(3)))
         })
         .unwrap();

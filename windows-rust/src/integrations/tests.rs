@@ -6,6 +6,7 @@ mod debrid;
 mod plugins;
 mod refresh;
 mod tracking;
+mod trakt37;
 use crate::storage::Store;
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -278,6 +279,7 @@ fn trakt_pages_lists_history_playback_and_explicit_projection() {
             }
             "/users/me/lists" => ok(json!([{"ids":{"trakt":7},"name":"Personal"}])),
             "/users/me/lists/7/items/show" => ok(json!([{"show":show}])),
+            "/sync/last_activities" => err(404),
             "/sync/history/movies" => {
                 ok(json!([{"movie":movie,"watched_at":"2021-01-01T00:00:00Z"}]))
             }
@@ -332,7 +334,7 @@ fn trakt_pages_lists_history_playback_and_explicit_projection() {
     assert!(p.progress["series:tt2222222|tt2222222:1:3"].completed);
     assert!(!p.progress.contains_key("series:tt2222222|tt2222222:1:4"));
     assert!(p.replica.saved_dirty.is_empty());
-    assert_eq!(s.finish(), 11);
+    assert_eq!(s.finish(), 12);
 }
 
 #[test]

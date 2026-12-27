@@ -20,6 +20,11 @@ pub fn genre(v:&V)->Option<&str>{
     (!g.is_empty()&&!g.eq_ignore_ascii_case("none")).then_some(g)
 }
 pub fn key(v:&V)->String{format!("collection_{}",id(v))}
+/// Imported browse shortcuts remain available in Collections. Match provider
+/// IDs so a user's own collection with the same display name is unaffected.
+pub fn on_home(id:&str)->bool{
+    !matches!(id,"arvio-service"|"arvio-genre"|"arvio-franchise"|"arvio-decade")
+}
 pub fn uid()->Result<String>{
     let mut b=[0u8;16];
     SystemRandom::new().fill(&mut b).map_err(|_|"Could not assign an identifier. Please try again.")?;
@@ -155,6 +160,16 @@ pub fn retain(d:&mut Data){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn imported_shortcuts_leave_home_but_stay_in_collections(){
+        let mut d=Data::default();
+        let ids=["arvio-service","arvio-genre","arvio-featured","arvio-franchise","arvio-decade","custom"];
+        let sets=ids.map(|key|json!({"id":key,"title":"Services","folders":[{"id":"f"}]}));
+        d.active_mut().replica.collections=sets.to_vec();
+        providers::project_rows(&mut d);
+        assert_eq!(d.active().shelves.iter().map(|s|s.catalog.as_str()).collect::<Vec<_>>(),["arvio-featured","custom"]);
+        assert_eq!(d.active().replica.collections,sets);
+    }
     fn setup()->Data{
         let mut d=Data::default();
         for name in ["aa","bb"]{

@@ -151,40 +151,52 @@ impl Interval {
     }
 }
 
-fn classify(title: &str) -> Option<(Kind, bool)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Label {
+    Ordinary,
+    GenericIntro,
+    Credits,
+}
+fn classify(title: &str) -> Option<(Kind, Label)> {
     // Anchor all labels except the post-credits qualifier. A chapter named
     // "The Opening" or "An Alternate Ending" usually contains the story.
-    static LABELS: LazyLock<[(Regex, Kind); 4]> = LazyLock::new(|| {
+    static LABELS: LazyLock<[(Regex, Kind, Label); 5]> = LazyLock::new(|| {
+        // A song needs a separator. Ordinary titles such as "Opening Night"
+        // should never activate an automatic skip.
+        let song = |base| {
+            Regex::new(&format!(
+                r#"(?i)^{base}(\s*(credits|theme))?\s*\d*(\s*[-:|("–—]\s*\S.*)?$"#
+            ))
+            .unwrap()
+        };
         [
             (
-                Regex::new(r"(?i)(post|mid|after)[\s-]credits").unwrap(),
+                Regex::new(r"(?i)\b(post|mid|after)[\s-]*credits?\b").unwrap(),
                 Kind::PostCredits,
+                Label::Ordinary,
             ),
+            (song("op(ening)?"), Kind::Intro, Label::Ordinary),
+            (song("(ed|ending)"), Kind::Outro, Label::Ordinary),
             (
-                Regex::new(r"(?i)^op(ening)?(\s*(credits|theme))?\s*\d*$").unwrap(),
-                Kind::Intro,
-            ),
-            (
-                Regex::new(
-                    r"(?i)^((ed|ending)(\s*(credits|theme))?\s*\d*|(end|closing)?\s*credits)$",
-                )
-                .unwrap(),
+                Regex::new(r"(?i)^(end|closing)?\s*credits$").unwrap(),
                 Kind::Outro,
+                Label::Credits,
             ),
             (
                 Regex::new(r"(?i)^(recap|previously(\s+on.*)?)$").unwrap(),
                 Kind::Recap,
+                Label::Ordinary,
             ),
         ]
     });
     let title = title.trim();
     if title.eq_ignore_ascii_case("intro") {
-        return Some((Kind::Intro, true));
+        return Some((Kind::Intro, Label::GenericIntro));
     }
     LABELS
         .iter()
-        .find(|(pattern, _)| pattern.is_match(title))
-        .map(|(_, kind)| (*kind, false))
+        .find(|(pattern, ..)| pattern.is_match(title))
+        .map(|(_, kind, label)| (*kind, *label))
 }
 
 fn derived(chapters: &[Chapter], duration: u64) -> Vec<Interval> {
@@ -198,12 +210,12 @@ fn derived(chapters: &[Chapter], duration: u64) -> Vec<Interval> {
         .iter()
         .map(|c| classify(c.title.as_deref().unwrap_or("")))
         .collect::<Vec<_>>();
-    let opening = tags.contains(&Some((Kind::Intro, false)));
+    let opening = tags.contains(&Some((Kind::Intro, Label::Ordinary)));
     tags.into_iter()
         .enumerate()
         .filter_map(|(i, tag)| {
-            let (kind, generic) = tag?;
-            if generic && opening {
+            let (kind, label) = tag?;
+            if label == Label::GenericIntro && opening {
                 return None;
             }
             let start_ms = chapters[i].start_ms;
@@ -212,7 +224,16 @@ fn derived(chapters: &[Chapter], duration: u64) -> Vec<Interval> {
                 .map_or(duration, |c| c.start_ms)
                 .min(duration);
             let span = end_ms.checked_sub(start_ms)?;
-            (span >= 5000 && (span <= 240_000 || kind == Kind::PostCredits)).then_some(Interval {
+            let limit = if label == Label::Credits {
+                900_000
+            } else {
+                240_000
+            };
+            // Even a brief scene is a stop marker, never a skip candidate.
+            if span == 0 || kind != Kind::PostCredits && !(5000..=limit).contains(&span) {
+                return None;
+            }
+            Some(Interval {
                 start_ms,
                 end_ms,
                 kind,
@@ -235,7 +256,8 @@ pub fn intervals(
     let api = api.iter().filter(valid).copied().collect::<Vec<_>>();
     if !api.is_empty() {
         if movie || local.is_empty() {
-            local = api
+            local.retain(|i| i.kind == Kind::PostCredits);
+            local.extend(api);
         } else {
             let mut seen = BTreeSet::new();
             local.extend(api);

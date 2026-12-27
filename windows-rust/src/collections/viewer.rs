@@ -1,7 +1,7 @@
 use super::*;
 use kinno_windows::tasks::{Pool,Ticket};
 use std::sync::{Arc,Weak};
-use std::collections::{BTreeMap,HashSet};
+use std::collections::BTreeMap;
 
 fn dimensions(v:&V,unit:f32)->Vec2{
     match text(v,"tileShape").to_ascii_lowercase().as_str(){
@@ -34,7 +34,7 @@ fn tile(ui:&Ui,art:&mut Art,d:&Data,main:Rect,f:&V,name:&str)->bool{
             else{line(p,rect(q.left(),q.top(),q.width(),36.),emoji,body(29.),FG)}
             if !show{paragraph(p,rect(q.left(),q.top()+38.,q.width(),q.height()-40.),heading,bold(21.),FG,3)}
             else{line(p,rect(q.left(),q.bottom()-24.,q.width(),24.),&detail,medium(15.),FG)}
-        }else{art.paint(p,photo,&photo_key,heading,12)}
+        }else{paint_cover(p,art,photo,&photo_key,heading,12)}
         if show{line(p,rect(photo.left()+2.,photo.bottom()+3.,photo.width()-4.,36.),heading,medium(16.),FG)}
         hover(p,photo,12,&resp);
         if resp.has_focus(){outline(p,photo.expand(2.),14)}
@@ -47,12 +47,20 @@ pub fn home(ui:&mut Ui,art:&mut Art,b:Bounds,d:&Data,set:&V,label:&str,action:&m
     let area=|f:&V|dimensions(f,unit)+vec2(6.,if f["hideTitle"]==true{6.}else{48.});
     let tallest=folders(set).iter().map(|f|area(f).y).fold(0f32,f32::max);
     let r=slot(ui,tallest+27.);
+    // Use the outer Home clip, since the inner scroll area can be fully clipped
+    // just below the viewport. Leave the other workers for visible artwork.
+    let view=ui.clip_rect();
+    let nearby=r.bottom()>=view.top()-64.&&r.top()<=view.bottom()+440.;
     let key=sets::key(set);
     horizontal(ui,&key,rect(b.side-3.,r.top(),b.inner()+3.,tallest+13.),|ui|{
         for f in folders(set){
             let size=area(f);
             let (raw,_)=ui.allocate_exact_size(size,Sense::hover());
             let rect=Rect::from_min_size(pos2(raw.left(),r.top()+3.),size);
+            if nearby&&art.can_prepare(1)&&!ui.is_rect_visible(rect)
+                &&rect.right()>=b.side-3.&&rect.left()<b.side+b.inner()+size.x{
+                art.prepare(&first_art(d,f),1);
+            }
             if tile(ui,art,d,rect,f,&control(set,f)){*action=Act::Go(Page::Collection(id(set).into(),id(f).into()))}
             ui.add_space(10.);
         }
@@ -79,7 +87,7 @@ fn landing(ui:&mut Ui,art:&mut Art,d:&Data,v:&V)->Act{
                 if resp.has_focus(){outline(p,r,12)}
                 let img=first_art(d,f);
                 let t=rect(r.left()+9.,r.top()+10.,if b.w<610.{91.}else{133.},r.height()-20.);
-                if img.is_empty(){face(p,t.shrink2(vec2(9.,6.)),true)}else{art.paint(p,t,&img,n,9)}
+                if img.is_empty(){face(p,t.shrink2(vec2(9.,6.)),true)}else{paint_cover(p,art,t,&img,n,9)}
                 let x=t.right()+18.;let w=r.right()-x-43.;
                 line(p,rect(x,r.center().y-27.,w,31.),n,bold(18.),FG);
                 line(p,rect(x,r.center().y+6.,w,22.),label,body(14.),DIM);
@@ -199,14 +207,15 @@ impl Viewer{
                 if self.tab!=before{self.grid_page=0}
             }
             let selected=if rows{self.expand}else{self.tab.checked_sub(usize::from(all))};
-            let mut keys=HashSet::new();let mut list=vec![];let mut more=vec![];let mut busy=false;
+            let mut list=vec![];let mut more=vec![];let mut busy=false;
             for i in 0..ss.len(){
                 if selected.is_some_and(|at|at!=i){continue}
                 let (items,can_page,pending)=self.list(ui,d,f,i);
                 busy|=pending;
                 if can_page{more.push(i)}
-                for t in items{if keys.insert(t.key()){list.push(t)}}
+                list.extend(items);
             }
+            let list=browse::catalog::distinct(ui.ctx(),d,list,browse::catalog::Keep::Best);
             if list.is_empty()&&!busy{note(ui,"No titles in this selection.",DIM)}
             self.grid_page=self.grid_page.min(list.len().saturating_sub(1)/60);
             let start=self.grid_page*60;

@@ -71,6 +71,7 @@ impl Player{
         self.fullscreen=!self.fullscreen;ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));self.wake()
     }
     pub(super)fn open_menu(&mut self,menu:Menu){
+        if self.is_trailer()&&matches!(menu,Menu::Party|Menu::Sources|Menu::Episodes){return}
         self.cancel_hold();
         if menu==Menu::Captions{
             self.show_all_tracks=false;
@@ -102,6 +103,9 @@ impl Player{
         let ctx=ui.ctx();
         let press=|key|ctx.input_mut(|i|i.consume_key(Modifiers::NONE,key));
         let cancel=press(Key::Escape)||ui.input(|i|i.pointer.button_pressed(PointerButton::Extra1));
+        if self.watch_prompt.is_some(){
+            return if cancel{self.exit_prompt(ctx,store)}else{Exit::Stay}
+        }
         if self.waiting{
             if cancel{self.cancel_upcoming()}
             return Exit::Stay
@@ -386,9 +390,9 @@ impl Player{
         self.timeline(ui,b,h-90.);
         let r=rect(13.,h-65.,52.,52.);let paused=self.intent.paused;
         let play=hit(ui,"pause",r,if paused{"Play"}else{"Pause"},None);
-        button_face(p,r.shrink(3.),&play,Tone::Primary,23);
-        icon(p,r.center(),25.,INK,if paused{Icon::Play}else{Icon::Pause});
-        if play.has_focus(){outline(p,r.expand(2.),29)}
+        button_face(p,r.shrink(5.),&play,Tone::Primary,21);
+        icon(p,r.center(),21.,INK,if paused{Icon::Play}else{Icon::Pause});
+        if play.has_focus(){outline(p,r.shrink(3.),23)}
         if play.clicked(){self.pause()}
         let c=w>=466.||pip;
         if self.title.kind=="tv"&&!self.party.active(){
@@ -405,15 +409,15 @@ impl Player{
             return Exit::Stay
         }
         let wide=w>=834.;let bw=if wide{110.}else if w<360.{44.}else{49.};
-        let n=if self.title.kind=="tv"{3.}else{5.};
+        let n=if self.title.kind=="tv"||self.is_trailer(){3.}else{5.};
         let left=w-13.-n*bw;
         if left>238.{
             let label=if self.intent.muted{"Unmute"}else{"Mute"};
             if click(ui,"mute",rect(177.,h-61.,44.,44.),label,if self.intent.muted{Icon::Muted}else{Icon::Volume},false,Tone::Quiet){self.mute()}
             if left>361.{self.level(ui,rect(223.,h-61.,(left-296.).min(121.),44.))}
         }
-        for (n,(menu,sym)) in [(Menu::More,Icon::More),(Menu::Audio,Icon::Audio),(Menu::Captions,Icon::Cc),(Menu::Sources,Icon::Grid),(Menu::Party,Icon::Party)].into_iter().enumerate(){
-            if self.title.kind=="tv"&&matches!(menu,Menu::Sources|Menu::Party){continue}
+        for (n,(menu,sym)) in [(Menu::More,Icon::More),(Menu::Audio,Icon::Audio),(Menu::Captions,Icon::Cc),(Menu::Sources,Icon::Sources),(Menu::Party,Icon::Party)].into_iter().enumerate(){
+            if (self.title.kind=="tv"||self.is_trailer())&&matches!(menu,Menu::Sources|Menu::Party){continue}
             let label=if menu==Menu::Party{"Party"}else{menu.title()};
             if menu==Menu::Party&&self.party.room.as_ref().is_some_and(|r|r.unread>0||!r.connected){
                 p.circle_filled(pos2(w-26.-n as f32*bw,h-53.),4.,FOCUS);
@@ -430,6 +434,12 @@ impl Player{
         let b=Bounds::get(ui);let ctx=ui.ctx();
         let input=ctx.input(|i|i.events.iter().any(|e|matches!(e,Event::PointerMoved(_)|Event::PointerButton{..}|Event::Key{..}|Event::MouseWheel{..}|Event::Text(_)|Event::AccessKitActionRequest(_))));
         if input{
+            // Incidental mouse motion, key repeats and accessibility focus
+            // changes are not proof someone is still watching.
+            if self.watch_prompt.is_none()&&ctx.input(|i|i.events.iter().any(|e|matches!(e,
+                Event::PointerButton{pressed:true,..}|Event::Key{pressed:true,repeat:false,..}|
+                Event::MouseWheel{..}|Event::AccessKitActionRequest(accesskit::ActionRequest{action:accesskit::Action::Click,..})
+            ))){self.unattended=0}
             if self.hidden&&ctx.input(|i|i.events.iter().any(|e|matches!(e,Event::Key{pressed:true,..}))){focus::request("pause")}
             self.wake()
         }
@@ -510,8 +520,9 @@ impl Player{
         self.preload(ctx,store.data());
         if self.waiting{return self.wait_for_next(ui,b,store)}
         if let Some((next,auto))=self.request_episode.take(){return self.advance(ctx,store,next,auto)}
-        if self.ended&&!self.next_dismissed&&Pref::Next.on(store.data())&&let Some(next)=self.next_ep{
-            return self.advance(ctx,store,next,true)
+        if self.ended&&!self.next_dismissed&&!self.party.active()&&Pref::Next.on(store.data())
+            &&self.slot==store.data().active_slot&&let Some(next)=self.next_ep{
+            return self.autoplay(ui,b,store,next)
         }
         if self.error.is_some()||self.ended{return self.recovery(ui,b,store)}
         let opening=!self.opened&&Pref::Loading.on(store.data())&&self.menu.is_none()&&self.pip.is_none();
@@ -583,6 +594,7 @@ impl Player{
         if order.is_empty(){return Exit::Choose(self.title.key(),i)}
         match Self::new(d,&self.title,i,sources,order,self.intent.muted,self.pool.clone()){
             Ok(mut next)=>{
+                next.unattended=self.unattended;
                 next.guide.cache=self.guide.cache.clone();
                 next.plan_next(d,self.take_deck().unwrap_or_default());
                 next.fullscreen=self.fullscreen;next.pip=self.pip;next.intent.volume=self.intent.volume;
@@ -653,9 +665,11 @@ impl Player{
                 if let Err(e)=self.transport.explicit_retry(store.data().active()){self.error=Some(e);return}
                 if self.ended{self.chapters.restart();self.intent.start=0.;self.intent.paused=false;}
                 self.select(self.index);
+                self.refresh_trailer(ui.ctx(),store.root());
             }
-            if text_button(ui,"choose",rect(r.left()+if reselect{0.}else{126.},r.top()+7.,166.,47.),if self.title.kind=="tv"{"Channels"}else{"Choose source"},if reselect&&next.is_none(){Tone::Primary}else{Tone::Neutral}){
-                if self.title.kind=="tv"{exit=Exit::Back}
+            let label=match self.title.kind.as_str(){"tv"=>"Channels","trailer" if self.ended=>"Back to details","trailer"=>"More options",_=>"Choose source"};
+            if text_button(ui,"choose",rect(r.left()+if reselect{0.}else{126.},r.top()+7.,166.,47.),label,if reselect&&next.is_none(){Tone::Primary}else{Tone::Neutral}){
+                if self.title.kind=="tv"||self.is_trailer()&&self.ended{exit=Exit::Back}
                 else{match self.save(store,false){
                     Ok(())=>exit=Exit::Choose(self.title.key(),self.ep),
                     Err(e)=>self.failed_save(e),

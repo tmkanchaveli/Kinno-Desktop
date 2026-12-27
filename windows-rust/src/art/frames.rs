@@ -135,6 +135,32 @@ fn collect<'a>(decoder: impl AnimationDecoder<'a>) -> Option<Frames<ColorImage>>
 }
 
 /// Mean of the most populous RGB bucket. Ignore transparent logo padding.
+// A coarse colour field from the already-decoded banner. Never fetch the
+// same image again or blur a window-sized texture on the UI thread.
+pub(super) fn ambient(im: &ColorImage) -> Option<ColorImage> {
+    let [w, h] = im.size;
+    if w < 360 || h < 180 || w <= h { return None }
+    let mut pixels = Vec::with_capacity(96);
+    for y in 0..8 {
+        for x in 0..12 {
+            let mut sums = [0_u32; 3];
+            for j in 0..4 {
+                for i in 0..4 {
+                    let sx = (8*x+2*i+1)*w/96;
+                    let sy = (8*y+2*j+1)*h/64;
+                    let col = im.pixels[sy*w+sx];
+                    for (sum,c) in sums.iter_mut().zip(col.to_array()) {
+                        *sum += u32::from(c);
+                    }
+                }
+            }
+            let [r,g,b] = sums.map(|sum| (sum/16) as u8);
+            pixels.push(Color32::from_rgb(r,g,b));
+        }
+    }
+    Some(ColorImage::new([12,8],pixels))
+}
+
 pub(super) fn dominant(image: &ColorImage) -> Option<Color32> {
     let mut bins = [[0_u32; 4]; 64];
     for color in image

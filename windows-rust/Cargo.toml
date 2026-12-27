@@ -1,6 +1,6 @@
 [package]
 name = "kinno-windows"
-version = "0.0.0"
+version = "1.2.0"
 publish = false
 edition = "2024"
 rust-version = "1.95"
@@ -24,7 +24,8 @@ subtle = "2.6"
 ring = "=0.17.14"
 libloading = "0.8"
 windows = { version = "=0.61.3", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_Foundation", "Win32_Graphics_DirectWrite"] }
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_Foundation", "Win32_Security_Cryptography", "Win32_Security_Authorization", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_Graphics_OpenGL", "Win32_UI_WindowsAndMessaging", "Win32_System_Time", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_System_IO", "Win32_System_Pipes"] }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_SystemInformation", "Win32_Networking_WinHttp", "Win32_Foundation", "Win32_Security_Cryptography", "Win32_Security_Authorization", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_Graphics_OpenGL", "Win32_UI_WindowsAndMessaging", "Win32_System_Time", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_System_IO", "Win32_System_Pipes"] }
 url = "2"
 ureq = { version = "3", features = ["json"] }
 quick-xml = "0.39"

@@ -3,27 +3,36 @@ use std::{collections::{HashMap,HashSet},sync::{Arc,Mutex,mpsc},time::{Duration,
 use eframe::egui::*;
 use kinno_windows::{net,theme::*};
 mod frames;
+mod cache;
 use frames::Frames;
-struct Entry{transparent:bool,tex:Frames<TextureHandle>,dominant:Option<Color32>,used:u64,loaded:Instant,playing:Option<(u64,Instant)>,bytes:usize}
-type Reply=(String,Option<Frames<ColorImage>>);
+struct Entry{ambient:Option<TextureHandle>,transparent:bool,tex:Frames<TextureHandle>,dominant:Option<Color32>,used:u64,loaded:Instant,playing:Option<(u64,Instant)>,bytes:usize}
+type Reply=(String,Option<Frames<ColorImage>>,Option<ColorImage>);
 pub struct Art{
     entries:HashMap<String,Entry>,pending:HashSet<String>,
     jobs:mpsc::SyncSender<String>,rx:mpsc::Receiver<Reply>,clock:u64,total:usize
 }
 impl Art{
-    pub fn new(ctx:&Context)->Self{
-        let (jobs,next)=mpsc::sync_channel::<String>(24);
+    pub fn new(ctx:&Context,store:&kinno_windows::storage::Store)->Self{
+        let cache=Arc::new(cache::Cache::new(store.root(),store.data().active()));
+        // Queue just one more image per worker. Visible cards retry on repaint,
+        // so a new list never waits behind an entire screen of old requests.
+        const WORKERS:usize=4;
+        let (jobs,next)=mpsc::sync_channel::<String>(WORKERS);
         let (done,rx)=mpsc::sync_channel(4);
         let next=Arc::new(Mutex::new(next));
-        for i in 0..3{
+        for i in 0..WORKERS{
+            let cache=cache.clone();
             let (jobs,out,signal)=(next.clone(),done.clone(),ctx.clone());
             let _=std::thread::Builder::new().name(format!("art-{i}")).spawn(move||{
                 let agent=net::client(8);
                 loop{
                     let task=jobs.lock().expect("art queue").recv();
                     let Ok(name)=task else{return};
-                    let image=read(&agent,&name);
-                    if out.send((name,image)).is_err(){break}
+                    let image=read(&agent,&name,Some(&cache));
+                    let ambient=if name.starts_with("card:"){None}else{
+                        image.as_ref().and_then(Frames::first).and_then(frames::ambient)
+                    };
+                    if out.send((name,image,ambient)).is_err(){break}
                     signal.request_repaint();
                 }
             });
@@ -32,15 +41,16 @@ impl Art{
     }
     pub fn drain(&mut self,ctx:&Context){
         self.clock+=1;
-        for (key,image) in self.rx.try_iter().take(6){
+        for (key,image,ambient) in self.rx.try_iter().take(6){
             self.pending.remove(&key);
             let image=image.unwrap_or_default();
-            let size=image.bytes();
+            let size=image.bytes()+ambient.as_ref().map_or(0,|v|v.pixels.len()*4);
+            let ambient=ambient.map(|v|ctx.load_texture("Backdrop",v,TextureOptions::LINEAR));
             let dominant=image.first().and_then(frames::dominant);
             let transparent=image.first().is_some_and(|im|im.pixels.iter().step_by((im.pixels.len()/192).max(1)).any(|c|c.a()<40));
             let texture=image.upload(ctx);
             self.total+=size;
-            self.entries.insert(key,Entry{transparent,tex:texture,dominant,used:self.clock,loaded:Instant::now(),playing:None,bytes:size});
+            self.entries.insert(key,Entry{ambient,transparent,tex:texture,dominant,used:self.clock,loaded:Instant::now(),playing:None,bytes:size});
         }
         while self.total>72*1024*1024||self.entries.len()>140{
             let oldest=self.entries.iter().min_by_key(|(_,e)|e.used).map(|(k,_)|k.clone()).unwrap();
@@ -59,8 +69,14 @@ impl Art{
     }
     // Warming leaves a worker free for visible cards and never pins textures.
     pub fn prepare_card(&mut self,t:&kinno_windows::model::Title,logo:bool){
-        if self.pending.len()>=2||self.total>=68*1024*1024||self.entries.len()>=135{return}
         let url=kinno_windows::home_preferences::card(t,true,logo).image.unwrap_or(&t.art);
+        self.prepare(url,2);
+    }
+    pub fn can_prepare(&self,limit:usize)->bool{
+        self.pending.len()<limit&&self.total<68*1024*1024&&self.entries.len()<135
+    }
+    pub fn prepare(&mut self,url:&str,limit:usize){
+        if !self.can_prepare(limit){return}
         if url.is_empty(){return}
         let key=format!("card:{url}");
         if !self.entries.contains_key(&key){self.load(&key);}
@@ -68,6 +84,13 @@ impl Art{
     pub fn title_logo(&mut self,key:&str)->Option<TextureHandle>{
         let tex=self.load(key)?;
         self.entries.get(key)?.transparent.then_some(tex)
+    }
+    pub fn ambient(&self,p:&Painter,area:Rect,key:&str){
+        if let Some(tex)=self.entries.get(key).and_then(|entry|entry.ambient.as_ref()){
+            let mut wash=p.clone();
+            wash.multiply_opacity(if kinno_windows::focus::contrast(){0.05}else{0.26});
+            cover(&wash,tex,area,0);
+        }
     }
     pub fn dominant(&mut self,key:&str)->Option<Color32>{
         let _=self.load(key)?;
@@ -149,17 +172,19 @@ fn still_url(source:&url::Url,location:&str)->Option<url::Url>{
     if !matches!(ext,"jpg"|"jpeg"|"png"|"webp")||name.is_empty()||!name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){return None}
     net::endpoint(location).ok()
 }
-fn remote(agent:&ureq::Agent,url:&url::Url)->Option<Vec<u8>>{
+fn remote(agent:&ureq::Agent,url:&url::Url)->Option<(Vec<u8>,u64)>{
     const LIMIT:u64=10*1024*1024;
     let mut response=agent.get(url.as_str()).call().ok()?;
+    let mut age=cache::lifetime(response.headers());
     if matches!(response.status().as_u16(),301|302|307|308){
         let target=still_url(url,response.headers().get("location")?.to_str().ok()?)?;
-        return net::bytes(agent,&target,LIMIT).ok()
+        response=agent.get(target.as_str()).call().ok()?;
+        age=age.min(cache::lifetime(response.headers()));
     }
     net::status(response.status().as_u16()).ok()?;
-    response.body_mut().with_config().limit(LIMIT).read_to_vec().ok()
+    Some((response.body_mut().with_config().limit(LIMIT).read_to_vec().ok()?,age))
 }
-fn read(agent:&ureq::Agent,key:&str)->Option<Frames<ColorImage>>{
+fn read(agent:&ureq::Agent,key:&str,cache:Option<&cache::Cache>)->Option<Frames<ColorImage>>{
     let (card,key)=key.strip_prefix("card:").map_or((false,key),|v|(true,v));
     let (blur,key)=key.strip_prefix("spoiler:").map_or((false,key),|v|(true,v));
     let owned;
@@ -167,15 +192,26 @@ fn read(agent:&ureq::Agent,key:&str)->Option<Frames<ColorImage>>{
         "fixture:studio"=>STUDIO,"fixture:arena"=>ARENA,
         "fixture:field"=>include_bytes!("../../composeApp/src/commonMain/composeResources/drawable/kinno_sports_stadium.png"),
         _=>{
-            owned=if let Ok(url)=net::endpoint(key){remote(agent,&url)?}
-            else{
-                let path=Path::new(key);
-                if !path.is_absolute()||!matches!(path.extension()?.to_str()?.to_ascii_lowercase().as_str(),"jpg"|"jpeg"|"webp"|"png")||path.metadata().ok()?.len()>10*1024*1024{return None}
-                std::fs::read(path).ok()?
-            };
+            if let Ok(url)=net::endpoint(key){
+                let saved=cache.and_then(|cache|Some((cache,cache.path(&url)?)));
+                if let Some((cache,path))=&saved{
+                    if let Some(image)=cache.read(path).and_then(|bytes|decode(&bytes,card,blur)){return Some(image)}
+                    if path.is_file(){let _=std::fs::remove_file(path);}
+                }
+                let (bytes,age)=remote(agent,&url)?;
+                let image=decode(&bytes,card,blur)?;
+                if let Some((cache,path))=saved{cache.save(&path,&bytes,age)}
+                return Some(image)
+            }
+            let path=Path::new(key);
+            if !path.is_absolute()||!matches!(path.extension()?.to_str()?.to_ascii_lowercase().as_str(),"jpg"|"jpeg"|"webp"|"png")||path.metadata().ok()?.len()>10*1024*1024{return None}
+            owned=std::fs::read(path).ok()?;
             &owned
         }
     };
+    decode(bytes,card,blur)
+}
+fn decode(bytes:&[u8],card:bool,blur:bool)->Option<Frames<ColorImage>>{
     let mut reader=image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits=image::Limits::default();limits.max_image_width=Some(8192);limits.max_image_height=Some(8192);limits.max_alloc=Some(100*1024*1024);reader.limits(limits);
     if !blur&&let Some(frames)=frames::animation(bytes,reader.format()){return Some(frames)}
@@ -211,7 +247,7 @@ mod episode_stills{
         let mut seen=std::collections::HashSet::new();
         for n in 1..=6{
             let ep=t.episodes.iter().find(|e|e.season==2&&e.number==n).unwrap();
-            let frame=read(&agent,&ep.art).expect("missing episode image");
+            let frame=read(&agent,&ep.art,None).expect("missing episode image");
             let img=frame.first().unwrap();
             assert!(img.width()>300&&img.height()>160);
             assert!(seen.insert(img.pixels.iter().step_by(307).copied().collect::<Vec<_>>()));

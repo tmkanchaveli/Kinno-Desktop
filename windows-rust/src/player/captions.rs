@@ -18,26 +18,11 @@ fn position(offset: i32, height: f32, toolbar: bool) -> u8 {
 fn tab(ui: &Ui, id: &str, r: Rect, title: &str, on: bool) -> bool {
     let response = hit(ui, id, r, title, Some(on));
     let p = ui.painter();
-    if response.hovered() || response.has_focus() {
-        p.rect_filled(r.shrink(2.), 8, HOVER);
-    }
-    let color = if on { FG } else { DIM };
-    p.text(
-        r.center() - vec2(0., 2.),
-        Align2::CENTER_CENTER,
-        title,
-        medium(15.),
-        color,
-    );
-    if on {
-        p.rect_filled(
-            rect(r.left() + 9., r.bottom() - 3., r.width() - 18., 3.),
-            2,
-            ACCENT,
-        );
-    }
+    let face = r.shrink2(vec2(2., 4.));
+    button_face(p, face, &response, if on { Tone::Selected } else { Tone::Quiet }, 8);
+    center_line(p, face, title, medium(13.5), if on || response.hovered() { FG } else { DIM });
     if response.has_focus() {
-        outline(p, r, 8)
+        outline(p, face.expand(2.), 10)
     }
     response.clicked()
 }

@@ -31,8 +31,8 @@ pub(super) fn pager(ui:&Ui,id:&str,r:Rect,cols:usize,width:f32,count:usize){
     ]{
         let area=rect(r.right()-if back{94.}else{44.},r.center().y-22.,44.,44.);
         if if back{offset<1.}else{offset>=last-1.}{
-            ui.painter().rect_filled(area.shrink(2.),11,PANEL.gamma_multiply(0.68));
-            icon(ui.painter(),area.center(),19.,DIM.gamma_multiply(0.65),symbol);
+            ui.painter().circle_filled(area.center(),17.,Color32::from_white_alpha(13));
+            icon(ui.painter(),area.center(),17.,DIM.gamma_multiply(0.65),symbol);
         }else if click(ui,key,area,title,symbol,false,Tone::Neutral){
             let step=if back{-(cols as f32)}else{cols as f32};
             let next=(((offset/stride).round()+step)*stride).clamp(0.,last);
@@ -89,23 +89,26 @@ impl<'a> Cards<'a>{
         let visible=ui.is_rect_visible(r);
         if visible{
             let hot=action.as_ref().is_some_and(|v|v.hovered()||v.has_focus());
-            if strip{p.rect_filled(r,12,PANEL);}
-            if hot{p.rect_filled(area,12,HOVER);}
+            if hot&&!strip{p.rect_filled(area,10,HOVER);}
             if e.unavailable{describe(ui,area,&label,false)}
             let thumb=if strip{
-                let w=r.width()-8.;
-                rect(r.left()+4.,r.top()+4.,w,w*0.5625)
+                let w=r.width();
+                rect(r.left(),r.top()+3.,w,w*0.5625)
             }else{
                 let w=if r.width()>574.{151.}else if r.width()>411.{118.}else{86.};
                 rect(area.left()+6.,r.center().y-w*0.28125,w,w*0.5625)
             };
-            let mut image=artwork(self.layout,watched,&e.art);
-            if image.is_empty()||art.failed(&image){
-                image=kinno_windows::home_preferences::hero_images(t).into_iter()
+            let image=artwork(self.layout,watched,&e.art);
+            if !image.is_empty()&&!art.card_failed(&image){
+                if let Some(tex)=art.frame(p.ctx(),&image,false){
+                    cover(p,&tex,thumb,9);
+                }else{Art::placeholder(p,thumb,"",9)}
+            }else{
+                let fallback=kinno_windows::home_preferences::hero_images(t).into_iter()
                     .map(|key|artwork(self.layout,watched,key))
                     .find(|key|!art.failed(key)).unwrap_or_default();
+                art.paint(p,thumb,&fallback,"",9);
             }
-            art.paint(p,thumb,&image,"",9);
             card_style::depth(p,thumb,9,self.depth,Surface::EpisodeCards);
             if let Some(pos)=progress{progress_bar(p,thumb,pos)}
             if !e.unavailable{
@@ -117,9 +120,14 @@ impl<'a> Cards<'a>{
             let fg=if e.unavailable{DIM}else{FG};
             let dim=if watched||at>0.{FOCUS}else{DIM};
             if strip{
-                let text=rect(r.left()+11.,thumb.bottom()+7.,r.width()-22.,44.);
-                paragraph(p,text,caption,medium(16.),fg,2);
-                line(p,rect(text.left(),r.bottom()-48.,text.width()-if e.unavailable{0.}else{40.},44.),&info,body(14.),dim);
+                let title=if e.number>0{format!("{}   {}",e.code(),e.title)}else{caption.clone()};
+                let text=rect(r.left()+2.,thumb.bottom()+7.,r.width()-4.,22.);
+                line(p,text,&title,medium(15.),fg);
+                if !e.overview.is_empty(){
+                    paragraph(p,rect(text.left(),text.bottom()+3.,text.width(),34.),&e.overview,body(13.5),DIM,2);
+                }
+                line(p,rect(text.left(),r.bottom()-48.,text.width()-if e.unavailable{0.}else{40.},44.),&info,body(13.),dim);
+                if hot{p.rect_stroke(thumb,9,Stroke::new(1.5,FG),StrokeKind::Inside);}
             }else{
                 let x=thumb.right()+15.;let text_w=area.right()-x-6.;
                 let extra=!e.overview.is_empty()&&text_w>218.;
@@ -132,16 +140,16 @@ impl<'a> Cards<'a>{
                 }
                 p.hline(x..=r.right()-8.,r.bottom()-0.5,Stroke::new(1.,HAIRLINE));
             }
-            if action.as_ref().is_some_and(Response::has_focus){outline(p,area,12)}
+            if action.as_ref().is_some_and(Response::has_focus){outline(p,if strip{thumb}else{area},10)}
         }
         if !e.unavailable{
             let area=if strip{rect(r.right()-48.,r.bottom()-46.,44.,44.)}else{rect(r.right()-45.,r.center().y-22.,44.,44.)};
             let message=if watched{"Mark unwatched"}else{"Mark watched"};
             let resp=hit(ui,&format!("watched-{i}"),area,&format!("{message}, {caption}"),Some(watched));
             if visible{
-                button_face(p,area.shrink(3.),&resp,if watched{Tone::Selected}else{Tone::Neutral},19);
-                icon(p,area.center(),19.,if watched{ACCENT}else{DIM},if watched{Icon::Check}else{Icon::Empty});
-                if resp.has_focus(){outline(p,area,22)}
+                button_face(p,area.shrink(5.),&resp,if watched{Tone::Selected}else{Tone::Neutral},17);
+                icon(p,area.center(),17.,if watched{FG}else{DIM},if watched{Icon::Check}else{Icon::Eye});
+                if resp.has_focus(){outline(p,area.shrink(3.),19)}
             }
             if resp.on_hover_text(message).clicked(){*result=Act::Watched(t.key(),i)}
         }
