@@ -70,6 +70,25 @@ fn reload(p: &mut Profile) {
     p.tracking = serde_json::from_slice(&serde_json::to_vec(&p.tracking).unwrap()).unwrap()
 }
 #[test]
+fn live_trakt_reports_pass_held_playback_without_replaying_it() {
+    let mut s = Server::new(scrobble);
+    let mut p = opted(&s);
+    stage(&mut p, Phase::Pause);
+    reload(&mut p);
+    assert_eq!(control::automatic_ready(&p), None);
+    stage(&mut p, Phase::Start);
+    let job = control::reserve_automatic(&mut p, Trakt).unwrap();
+    stage(&mut p, Phase::Stop);
+    assert!(matches!(s.apply(job, &mut p), Outcome::Sent));
+    let job = control::reserve_automatic(&mut p, Trakt).unwrap();
+    assert!(matches!(s.apply(job, &mut p), Outcome::Sent));
+    assert_eq!(p.tracking.pending(Trakt), 1);
+    assert!(matches!(p.tracking.accounts[&Trakt].changes[0].action, Action::Scrobble(Phase::Pause, _)));
+    assert_eq!(control::automatic_ready(&p), None);
+    assert_eq!(s.finish(), 4);
+}
+
+#[test]
 fn manual_restored_replaced_or_interrupted_events_cannot_be_promoted() {
     let mut s = Server::new(|_| panic!());
     let mut p = opted(&s);

@@ -109,7 +109,9 @@ impl Session{
                     if codes.insert(code.clone(),item.clone()).is_some_and(|old|old!=item){return Err(INVALID.into())}
                     let pos=row["position"].as_u64().ok_or(INVALID)?;
                     let dur=row["duration"].as_u64().ok_or(INVALID)?;
-                    if dur>0&&pos>dur||pos>31_536_000_000||dur>31_536_000_000{return Err(INVALID.into())}
+                    if pos>31_536_000_000||dur>31_536_000_000{return Err(INVALID.into())}
+                    let pos=reading::end_sample(pos,dur);
+                    if dur>0&&pos>dur{return Err(INVALID.into())}
                     (Some(code),Progress{position_ms:pos,duration_ms:dur,completed:dur>=121000&&pos as f64/dur as f64>=0.90,updated_ms:when,..Default::default()})
                 };
                 let record=records.entry(item).or_insert_with(||(title,ep,None,Progress::default()));
@@ -254,6 +256,7 @@ impl Remote{
                     let pos=quantity("position")?;
                     let dur=quantity("duration")?;
                     if pos>31_536_000_000||dur>31_536_000_000{return Err(INVALID.into())}
+                    let pos=reading::end_sample(pos,dur);
                     if dur>0&&pos>dur{
                         if !snapshot||dur<121_000{return Err(INVALID.into())}
                         past_ends.insert(key.clone());

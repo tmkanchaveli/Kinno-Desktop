@@ -183,6 +183,29 @@ fn legacy_end_is_read_only_and_a_correction_at_the_same_time_wins() {
 }
 
 #[test]
+fn end_sample_rounding_does_not_block_profile_sync() {
+    for excess in [3, 4, 8, 9, 10] {
+        let mut sample = row("rounded");
+        sample["position"] = json!(240000 + excess);
+        let (snap, mut p) = checked(vec![sample]);
+        snap.apply_snapshot(&mut p).unwrap();
+        assert!(p.replica.incomplete.clear());
+        let v = &p.progress["movie:rounded|rounded"];
+        assert!(v.completed && v.position_ms == v.duration_ms);
+        assert!(p.pending.is_empty() && !p.replica.enabled);
+        let mut remote = checked(vec![row("rounded")]).0;
+        remote.progress[0]["position"] = json!(240000 + excess);
+        remote.integrate(&mut p, false).unwrap();
+        assert!(p.pending.is_empty() && p.conflicts.is_empty());
+    }
+    let mut larger = row("larger");
+    larger["position"] = json!(240011);
+    let (snap, mut p) = checked(vec![larger]);
+    snap.apply_snapshot(&mut p).unwrap();
+    assert!(!p.replica.incomplete.clear());
+}
+
+#[test]
 fn existing_watched_records_cover_overruns_without_rewriting_or_enabling_sync() {
     let (snap, mut p) = checked(vec![overrun("seen")]);
     let key = "movie:seen|seen";

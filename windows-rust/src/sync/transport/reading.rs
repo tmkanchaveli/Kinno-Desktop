@@ -265,11 +265,21 @@ fn position(
             .as_u64()
             .filter(|n| *n <= 31_536_000_000)
             .ok_or(Reason::Duration)?;
+        let rounded = end_sample(pos, dur);
+        if pos != rounded {
+            row["position"] = json!(rounded);
+        }
         if dur > 0 && dur < 121_000 && pos > dur {
             return Err(Reason::PastDuration);
         }
     }
     Ok((title, ep, code))
+}
+
+// A final clock sample may land a few milliseconds after the container ends.
+// Match the completion threshold below. Leave unknown and short runtimes alone.
+pub(super) fn end_sample(pos: u64, dur: u64) -> u64 {
+    if dur >= 121_000 && pos > dur && pos - dur <= 10 { dur } else { pos }
 }
 
 pub(super) fn past_end(v: &Progress) -> bool {

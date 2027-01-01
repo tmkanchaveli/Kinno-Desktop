@@ -90,6 +90,7 @@ fn target(
         list_name: String::new(),
         grant: None,
         automatic: None,
+        auto_playback: false,
         selected: true,
         viewer: actions::viewer(p, provider),
         runtime_ms: 0,

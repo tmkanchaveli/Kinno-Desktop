@@ -2,13 +2,23 @@
 
 ## Source checkout
 
-The Windows x64 MSVC checkout built in release mode with Rust 1.95, the locked Cargo dependencies and no generated sign-in configuration. The 1.3.1 source build passed 449 library tests and 84 application tests. Four opt-in tests were excluded. The development machine had a populated Cargo cache.
+The Windows x64 MSVC checkout built in release mode with Rust 1.95, the locked Cargo dependencies and no generated sign-in configuration. The 1.3.2 source build passed 451 library tests and 84 application tests. Four opt-in tests were excluded. The development machine had a populated Cargo cache.
 
 ```powershell
 Set-Location windows-rust
 cargo test --locked --lib --bin kinno
 cargo build --locked --release --bin kinno
 ```
+
+## Windows 1.3.2
+
+The Windows x64 executable in Setup has SHA-256 `af8a449b01dea38ade7ca251eb590ddf27898742db5ae4315bd755df175bb9e8`.
+
+- A local test tracker received start, pause and stop events from the packaged executable. The test checked retry, cancellation, profile isolation, restart and revoked permissions. Kinno kept uncertain reports for review without replaying them.
+- Regression tests cover automatic reporting behind held events, manual edits, completion during credits, incomplete positions and clock rounding. For titles at least 121 seconds long, Kinno accepts end samples up to 10 ms past the runtime. Larger overruns retain the existing checks.
+- The same sync changes were verified before the version bump on a local 1.3.1 build. A live Trakt refresh confirmed watched episodes and Continue Watching showed one next episode per series. The 1.3.2 delivery test used a simulated account.
+- Setup passed 39 Windows Installer condition checks. Both external dependencies downloaded with their expected SHA-256 digests. The 1.3.1 updater recognized a simulated 1.3.2 release, rejected a corrupt download and accepted the matching inert file.
+- In Windows Sandbox the MSI from the published 1.3.1 installer upgraded to the MSI from 1.3.2. All 165 files, both shortcuts and a single product registration were verified. Two test viewers kept their settings, saved titles and playback progress through upgrade and uninstall. The unsigned Setup launcher was inspected separately.
 
 ## Windows 1.3.1
 

@@ -227,6 +227,18 @@ fn trakt_full_playback_keeps_local_runtime_without_an_echo_conflict() {
     p.conflicts.insert(key.clone(), partial.clone());
     merge(&mut p, &feed);
     assert!(p.conflicts[&key] == partial);
+    // Both sides agree on completion even though the player stopped in
+    // the credits and Trakt used a different runtime. Preserve the local edit.
+    for (position_ms, duration_ms) in [(2_703_659, 2_778_860), (2_919_086, 2_990_699), (95_000, 100_000)] {
+        let credits = Progress { position_ms, duration_ms, ..local.clone() };
+        p.progress.insert(key.clone(), credits.clone());
+        p.conflicts.insert(key.clone(), remote.clone());
+        merge(&mut p, &feed);
+        assert!(p.conflicts.is_empty() && p.progress[&key] == credits);
+        assert!(!trakt::confirms_played_end(&Progress { completed: false, ..credits.clone() }, &remote));
+        assert!(!trakt::confirms_played_end(&credits, &Progress { updated_ms: local.updated_ms - 1, ..remote.clone() }));
+    }
+    p.progress.insert(key.clone(), local.clone());
     p.conflicts.clear();
     p.progress.get_mut(&key).unwrap().position_ms = 2_300_000;
     merge(&mut p, &feed);

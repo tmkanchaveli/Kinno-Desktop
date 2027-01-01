@@ -38,6 +38,9 @@ pub(super) struct Change {
     pub(super) grant: Option<String>,
     #[serde(skip)]
     pub(super) automatic: Option<(String, u64)>,
+    // Provenance only. The live permission above never survives a reload.
+    #[serde(default)]
+    pub(super) auto_playback: bool,
     #[serde(default)]
     pub(super) selected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,6 +271,7 @@ impl Tracking {
             list_name,
             grant: grant.map(str::to_owned),
             automatic: None,
+            auto_playback: false,
             selected: grant.is_some(),
             viewer: None,
             ids: target(p, title)?,

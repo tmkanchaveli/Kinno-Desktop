@@ -56,12 +56,14 @@ impl State {
     }
 }
 
-// The player can stop one millisecond short of the measured duration.
+// A completed local play can end during the credits. Keep the measured
+// runtime and pending local edit when Trakt confirms the same completion.
 pub(super) fn confirms_played_end(local: &Progress, incoming: &Progress) -> bool {
     local.completed
         && !local.source_identity.is_empty()
         && local.duration_ms > 1
-        && local.duration_ms.abs_diff(local.position_ms) <= 1
+        && local.position_ms <= local.duration_ms
+        && local.duration_ms - local.position_ms <= (local.duration_ms / 20).max(1)
         && incoming.completed
         && incoming.source_identity.is_empty()
         && incoming.duration_ms > 0

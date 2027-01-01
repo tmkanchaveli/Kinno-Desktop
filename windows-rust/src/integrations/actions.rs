@@ -298,13 +298,24 @@ impl Playback {
             && super::automatic::stamp(p, self.provider).as_ref() == Some(stamp)
         {
             let account = p.tracking.accounts.get_mut(&self.provider).ok_or(STALE)?;
-            if account
+            let live = account
                 .changes
                 .iter()
                 .take(before)
-                .all(|c| c.automatic.as_ref() == Some(stamp))
-            {
-                account.changes.back_mut().ok_or(STALE)?.automatic = Some(stamp.clone());
+                .take_while(|c| c.automatic.as_ref() == Some(stamp))
+                .count();
+            // Keep held Trakt playback for manual review, behind fresh measured
+            // events. Never overtake a manual edit or an uncertain reservation.
+            let held_only = self.provider == Trakt && (!account.reserved || live > 0)
+                && account.changes.iter().take(before).skip(live).all(|c| {
+                    c.auto_playback && c.grant.as_ref() == Some(&self.grant)
+                        && matches!(c.action, Action::Scrobble(..))
+                });
+            if live == before || held_only {
+                let mut change = account.changes.pop_back().ok_or(STALE)?;
+                change.automatic = Some(stamp.clone());
+                change.auto_playback = self.provider == Trakt;
+                account.changes.insert(live, change);
             }
         }
         Ok(added)

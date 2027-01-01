@@ -2,15 +2,21 @@
 
 Kinno is a native Windows media player built in Rust with libmpv. Browse networks and genres, pick an episode and source, and keep playback progress separate for each viewer.
 
-## Install Kinno 1.3.1
+## Install Kinno 1.3.2
 
-[Download Kinno for Windows x64](https://github.com/tmkanchaveli/Kinno-Desktop/releases/download/v1.3.1/Kinno-1.3.1-Windows-x64-Setup.exe) · [Release notes and checksums](https://github.com/tmkanchaveli/Kinno-Desktop/releases/tag/v1.3.1)
+[Download Kinno for Windows x64](https://github.com/tmkanchaveli/Kinno-Desktop/releases/download/v1.3.2/Kinno-1.3.2-Windows-x64-Setup.exe) · [Release notes and checksums](https://github.com/tmkanchaveli/Kinno-Desktop/releases/tag/v1.3.2)
 
-Close Kinno and run Setup on Windows 10 or 11. You can install it for the first time or upgrade directly from 1.1.59, 1.2.0 or 1.3.0. Setup needs an internet connection and administrator permission to install the player, libmpv and any missing Microsoft Visual C++ runtime. The installer is unsigned, so Windows may show an unknown publisher warning.
+Close Kinno and run Setup on Windows 10 or 11. You can install it for the first time or upgrade directly from 1.1.59, 1.2.0, 1.3.0 or 1.3.1. Setup needs an internet connection and administrator permission to install the player, libmpv and any missing Microsoft Visual C++ runtime. The installer is unsigned, so Windows may show an unknown publisher warning.
 
 Open **Kinno** from the Start menu or desktop. The installer includes the default Kinno sign-in service. To refresh a linked Trakt account, select Trakt for your profile’s progress, then go to **Menu → History → Refresh from Trakt**. Sending watch activity back to Trakt is a separate choice.
 
-## What's new in 1.3.1
+## What's new in 1.3.2
+
+- New automatic Trakt reports can go through while earlier automatic reports for the same account await review. Existing reports that Kinno cannot identify as automatic still need review.
+- When you stop during the credits and both Kinno and Trakt mark the episode watched, Kinno keeps the local timestamp without flagging a conflict in the final 5% of playback.
+- A saved position a few milliseconds past the end of a movie or episode no longer blocks profile sync.
+
+## Episode controls in 1.3.1
 
 Use **Previous episode** and **Next episode** on either side of Play/Pause to switch episodes, even with autoplay off. Kinno saves your place before switching. If it needs a source, it opens the picker for the episode you chose.
 
